@@ -30,11 +30,75 @@ impl Default for WindowCfg {
 pub struct HotkeyCfg {
     /// Toggle Gaming Mode (hard hibernation).
     pub gaming_mode: String,
+    /// Open / close the ask palette (Cmd+P-like input bar).
+    pub chat: String,
+    /// Screenshot the active monitor and attach it to the next chat message.
+    pub look: String,
 }
 
 impl Default for HotkeyCfg {
     fn default() -> Self {
-        Self { gaming_mode: "CmdOrCtrl+Shift+M".into() }
+        Self {
+            gaming_mode: "CmdOrCtrl+Shift+M".into(),
+            chat: "CmdOrCtrl+Shift+Space".into(),
+            look: "CmdOrCtrl+Shift+L".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrainMode {
+    /// Casual chat and quick screen reactions.
+    Fast,
+    /// Code analysis, debugging, complex questions.
+    Deep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionProfile {
+    /// `--restricted`: read-only file tools, web, a few read-only shell commands.
+    Safe,
+    /// Whatever the user's own Claude Code settings allow.
+    Inherit,
+    /// `--dangerously-skip-permissions`. Explicit opt-in only.
+    Full,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BrainCfg {
+    pub mode: BrainMode,
+    pub fast_model: String,
+    pub fast_effort: String,
+    pub deep_model: String,
+    pub deep_effort: String,
+    pub permissions: PermissionProfile,
+    /// Extra directories Claude may access (besides the home directory).
+    pub add_dirs: Vec<String>,
+    /// Explicit path to the `claude` executable; auto-detected when empty.
+    pub claude_path: Option<String>,
+    /// Conversation to resume (persisted so memory survives restarts and hibernation).
+    pub session_id: Option<String>,
+    /// Stop the idle Claude process after this many minutes (it resumes on the next message).
+    pub idle_timeout_mins: u64,
+}
+
+impl Default for BrainCfg {
+    fn default() -> Self {
+        Self {
+            mode: BrainMode::Fast,
+            fast_model: "haiku".into(),
+            fast_effort: "low".into(),
+            deep_model: "opus".into(),
+            deep_effort: String::new(),
+            permissions: PermissionProfile::Safe,
+            add_dirs: Vec::new(),
+            claude_path: None,
+            session_id: None,
+            idle_timeout_mins: 15,
+        }
     }
 }
 
@@ -102,6 +166,7 @@ pub struct Config {
     pub hotkeys: HotkeyCfg,
     pub gaming: GamingCfg,
     pub render: RenderCfg,
+    pub brain: BrainCfg,
 }
 
 pub struct ConfigState {

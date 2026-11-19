@@ -1,0 +1,839 @@
+//! The companion's brain: the user's locally logged-in `claude` CLI, run as a persistent child
+//! process in stream-json mode.
+//!
+//! - Started lazily on the first message, stopped after `idleTimeoutMins`, on hibernation, and
+//!   when the mode/permissions change. The conversation continues via `--resume <session_id>`.
+//! - Streamed text is parsed with [`protocol::Parser`] into moods, spoken lines (EN subtitle +
+//!   JP voice) and markdown detail, then broadcast to the widget, palette and detail windows as events:
+//!   `brain:entry`, `brain:say`, `brain:mood`, `brain:motion`, `brain:status`,
+//!   `brain:attachment`, `brain:reset`.
+
+use crate::config::{BrainCfg, BrainMode, ConfigState, PermissionProfile};
+use crate::hibernate::Service;
+use crate::protocol::{Parser, Piece};
+use crate::{screen, window};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+const PERSONA: &str = include_str!("../resources/persona.md");
+const MAX_ENTRIES: usize = 200;
+const MCP_TOOLS: [&str; 2] = ["mcp__companion__capture_screen", "mcp__companion__active_window_info"];
+
+/// Built-in tools available in the Safe profile (`--restricted` removes the rest).
+#[cfg(not(windows))]
+const SAFE_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Bash"];
+#[cfg(windows)]
+const SAFE_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Bash", "PowerShell"];
+
+/// Pre-approved in the Safe profile. Anything else would prompt → denied (`--permission-prompts none`).
+const SAFE_ALLOWED: &[&str] = &[
+    "Read", "Glob", "Grep", "WebSearch", "WebFetch",
+    // Read-only system inspection.
+    "Bash(ls:*)", "Bash(pwd)", "Bash(whoami)", "Bash(date:*)", "Bash(uname:*)", "Bash(uptime:*)",
+    "Bash(df:*)", "Bash(du:*)", "Bash(ps:*)", "Bash(which:*)", "Bash(file:*)", "Bash(wc:*)",
+    "Bash(sw_vers:*)", "Bash(system_profiler:*)", "Bash(vm_stat:*)", "Bash(pmset:*)", "Bash(sysctl:*)",
+    "Bash(tasklist:*)", "Bash(systeminfo:*)",
+    "PowerShell(Get-Process:*)", "PowerShell(Get-PSDrive:*)", "PowerShell(Get-ChildItem:*)",
+    "PowerShell(Get-CimInstance:*)", "PowerShell(Get-ComputerInfo:*)",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Say {
+    pub en: String,
+    pub jp: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: u64,
+    pub role: Role,
+    /// User message text.
+    pub text: String,
+    /// Thumbnail (base64 JPEG) of a screenshot attached to a user message.
+    pub image: Option<String>,
+    pub mood: Option<String>,
+    pub says: Vec<Say>,
+    pub detail: String,
+    pub tools: Vec<String>,
+    pub denied: Vec<String>,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
+impl Entry {
+    fn new(id: u64, role: Role) -> Self {
+        Self {
+            id,
+            role,
+            text: String::new(),
+            image: None,
+            mood: None,
+            says: Vec::new(),
+            detail: String::new(),
+            tools: Vec::new(),
+            denied: Vec::new(),
+            done: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    /// "offline" (no process) · "idle" · "thinking" · "tool"
+    pub state: &'static str,
+    pub label: Option<String>,
+    pub mode: BrainMode,
+    pub permissions: PermissionProfile,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    entries: Vec<Entry>,
+    status: Status,
+    attachment: Option<String>,
+}
+
+struct Attachment {
+    jpeg_b64: String,
+    thumb_b64: String,
+}
+
+struct Proc {
+    child: Child,
+}
+
+#[derive(Default)]
+struct Inner {
+    proc: Option<Proc>,
+    /// Bumped on every spawn/kill so stale reader threads are ignored.
+    generation: u64,
+    busy: bool,
+    state: &'static str,
+    label: Option<String>,
+    last_activity: Option<Instant>,
+    entries: Vec<Entry>,
+    next_id: u64,
+    current: Option<u64>,
+    parser: Parser,
+    text_blocks: HashSet<u64>,
+    tool_slots: HashMap<String, usize>,
+    restart_after_turn: bool,
+    attachment: Option<Attachment>,
+}
+
+pub struct Brain {
+    inner: Mutex<Inner>,
+    stdin: Mutex<Option<ChildStdin>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl Brain {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner { state: "offline", ..Default::default() }),
+            stdin: Mutex::new(None),
+            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+        }
+    }
+
+    // ---------------------------------------------------------------- public API (commands)
+
+    pub fn snapshot(&self, app: &AppHandle) -> Snapshot {
+        let inner = self.inner.lock().unwrap();
+        Snapshot {
+            entries: inner.entries.clone(),
+            status: status(app, &inner),
+            attachment: inner.attachment.as_ref().map(|a| a.thumb_b64.clone()),
+        }
+    }
+
+    pub fn send(&self, app: &AppHandle, text: String) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.busy {
+            return Err("Huohuo is still answering…".into());
+        }
+        let attachment = inner.attachment.take();
+        let mut text = text.trim().to_string();
+        if text.is_empty() {
+            match attachment {
+                Some(_) => text = "Take a look at my screen.".into(),
+                None => return Err("Type a message first.".into()),
+            }
+        }
+        if inner.proc.is_none() {
+            if let Err(e) = self.spawn(app, &mut inner) {
+                inner.attachment = attachment;
+                return Err(e);
+            }
+        }
+
+        let user_id = next_id(&mut inner);
+        let mut user = Entry::new(user_id, Role::User);
+        user.text = text.clone();
+        user.image = attachment.as_ref().map(|a| a.thumb_b64.clone());
+        user.done = true;
+        push_entry(&mut inner, user.clone());
+        let assistant_id = next_id(&mut inner);
+        push_entry(&mut inner, Entry::new(assistant_id, Role::Assistant));
+        inner.current = Some(assistant_id);
+        inner.parser.reset();
+        inner.text_blocks.clear();
+        inner.tool_slots.clear();
+        inner.busy = true;
+        inner.state = "thinking";
+        inner.label = None;
+        inner.last_activity = Some(Instant::now());
+        let assistant = inner.entries.last().cloned();
+        let st = status(app, &inner);
+        drop(inner);
+
+        let _ = app.emit("brain:entry", &user);
+        let _ = app.emit("brain:entry", &assistant);
+        let _ = app.emit("brain:attachment", json!({ "thumb": null }));
+        let _ = app.emit("brain:status", &st);
+
+        let content = match attachment {
+            Some(a) => json!([
+                { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": a.jpeg_b64 } },
+                { "type": "text", "text": text },
+            ]),
+            None => json!(text),
+        };
+        let line = json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string();
+        let written = match self.stdin.lock().unwrap().as_mut() {
+            Some(stdin) => writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| e.to_string()),
+            None => Err("Claude is not running".into()),
+        };
+        if let Err(e) = written {
+            self.fail_turn(app, format!("Could not talk to Claude: {e}"));
+        }
+        Ok(())
+    }
+
+    /// Screenshot the active monitor (hiding the palette/detail windows meanwhile) for the next message.
+    pub fn attach_screen(&self, app: &AppHandle) -> Result<String, String> {
+        let shot = window::with_ui_hidden(app, screen::capture_active_monitor)?;
+        let thumb = shot.thumb_b64.clone();
+        self.inner.lock().unwrap().attachment =
+            Some(Attachment { jpeg_b64: shot.jpeg_b64, thumb_b64: shot.thumb_b64 });
+        let _ = app.emit("brain:attachment", json!({ "thumb": thumb }));
+        Ok(thumb)
+    }
+
+    pub fn clear_attachment(&self, app: &AppHandle) {
+        self.inner.lock().unwrap().attachment = None;
+        let _ = app.emit("brain:attachment", json!({ "thumb": null }));
+    }
+
+    /// Stop the Claude process (the session is kept and resumes on the next message).
+    pub fn stop(&self, app: &AppHandle) {
+        let mut inner = self.inner.lock().unwrap();
+        self.kill_locked(app, &mut inner, "Stopped.");
+        let st = status(app, &inner);
+        drop(inner);
+        let _ = app.emit("brain:status", &st);
+    }
+
+    pub fn set_mode(&self, app: &AppHandle, mode: BrainMode) {
+        app.state::<ConfigState>().update(|c| c.brain.mode = mode);
+        self.restart_for_new_settings(app);
+    }
+
+    pub fn set_permissions(&self, app: &AppHandle, profile: PermissionProfile) {
+        app.state::<ConfigState>().update(|c| c.brain.permissions = profile);
+        self.restart_for_new_settings(app);
+    }
+
+    pub fn new_chat(&self, app: &AppHandle) {
+        let mut inner = self.inner.lock().unwrap();
+        self.kill_locked(app, &mut inner, "Stopped.");
+        inner.entries.clear();
+        inner.attachment = None;
+        app.state::<ConfigState>().update(|c| c.brain.session_id = None);
+        let st = status(app, &inner);
+        drop(inner);
+        let _ = app.emit("brain:reset", ());
+        let _ = app.emit("brain:status", &st);
+    }
+
+    /// Called periodically: stop an idle process to free its memory.
+    pub fn reap_idle(&self, app: &AppHandle) {
+        let timeout = app.state::<ConfigState>().snapshot().brain.idle_timeout_mins;
+        let mut inner = self.inner.lock().unwrap();
+        let idle_for = inner.last_activity.map(|t| t.elapsed()).unwrap_or_default();
+        if timeout > 0 && inner.proc.is_some() && !inner.busy && idle_for > Duration::from_secs(timeout * 60) {
+            self.kill_locked(app, &mut inner, "Stopped.");
+            let st = status(app, &inner);
+            drop(inner);
+            let _ = app.emit("brain:status", &st);
+        }
+    }
+
+    // ---------------------------------------------------------------- process management
+
+    fn restart_for_new_settings(&self, app: &AppHandle) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.busy {
+            inner.restart_after_turn = true;
+        } else {
+            self.kill_locked(app, &mut inner, "Stopped.");
+        }
+        let st = status(app, &inner);
+        drop(inner);
+        let _ = app.emit("brain:status", &st);
+    }
+
+    fn spawn(&self, app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
+        let cfg = app.state::<ConfigState>().snapshot().brain;
+        let home = app.path().home_dir().map_err(|e| e.to_string())?;
+        let exe = resolve_claude(&cfg, &home).ok_or_else(|| {
+            "Claude CLI not found. Install Claude Code and log in (run `claude` once in a terminal), \
+             or set brain.claudePath in config.json."
+                .to_string()
+        })?;
+        let (persona, mcp_config) = prepare_files(app)?;
+
+        let mut cmd = Command::new(&exe);
+        cmd.args(build_args(&cfg, &persona, &mcp_config))
+            .current_dir(&home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Don't leak a parent Claude Code session's environment into ours.
+        for (key, _) in std::env::vars_os() {
+            let key = key.to_string_lossy();
+            if key == "CLAUDECODE"
+                || key.starts_with("CLAUDE_CODE_")
+                || matches!(key.as_ref(), "CLAUDE_PID" | "CLAUDE_EFFORT" | "CLAUDE_AGENT_SDK_VERSION")
+            {
+                cmd.env_remove(key.as_ref());
+            }
+        }
+        // GUI apps get a minimal PATH; npm-installed `claude` needs `node` on it.
+        cmd.env("PATH", extended_path(&home, &exe));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+
+        let mut child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+        inner.generation += 1;
+        let generation = inner.generation;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        *self.stdin.lock().unwrap() = child.stdin.take();
+        inner.proc = Some(Proc { child });
+        self.stderr_tail.lock().unwrap().clear();
+        eprintln!("[brain] started {} ({:?}, {:?})", exe.display(), cfg.mode, cfg.permissions);
+
+        let reader_app = app.clone();
+        std::thread::Builder::new()
+            .name("claude-stdout".into())
+            .spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    reader_app.state::<Brain>().handle_line(&reader_app, generation, &line);
+                }
+                reader_app.state::<Brain>().on_exit(&reader_app, generation);
+            })
+            .map_err(|e| e.to_string())?;
+        let tail = self.stderr_tail.clone();
+        std::thread::Builder::new()
+            .name("claude-stderr".into())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    eprintln!("[claude] {line}");
+                    let mut tail = tail.lock().unwrap();
+                    tail.push_back(line);
+                    if tail.len() > 20 {
+                        tail.pop_front();
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn kill_locked(&self, app: &AppHandle, inner: &mut Inner, reason: &str) {
+        inner.generation += 1;
+        *self.stdin.lock().unwrap() = None;
+        if let Some(mut proc) = inner.proc.take() {
+            let _ = proc.child.kill();
+            std::thread::spawn(move || {
+                let _ = proc.child.wait();
+            });
+            eprintln!("[brain] stopped");
+        }
+        if inner.busy {
+            self.finish_turn(app, inner, Some(reason.to_string()));
+        }
+        inner.restart_after_turn = false;
+        inner.state = "offline";
+        inner.label = None;
+    }
+
+    fn on_exit(&self, app: &AppHandle, generation: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.generation != generation {
+            return; // we killed it on purpose
+        }
+        let proc = inner.proc.take();
+        *self.stdin.lock().unwrap() = None;
+        let tail: Vec<String> = self.stderr_tail.lock().unwrap().iter().cloned().collect();
+        let tail = tail.join("\n");
+        if tail.contains("No conversation found") {
+            // The saved session is gone (e.g. deleted); start fresh next time.
+            app.state::<ConfigState>().update(|c| c.brain.session_id = None);
+        }
+        if inner.busy {
+            let hint = if tail.contains("No conversation found") {
+                "The previous conversation could not be resumed, so a new one will start. Please send that again.".to_string()
+            } else if tail.is_empty() {
+                "Claude stopped unexpectedly.".to_string()
+            } else {
+                format!("Claude stopped unexpectedly:\n{tail}")
+            };
+            self.finish_turn(app, &mut inner, Some(hint));
+        }
+        inner.state = "offline";
+        inner.label = None;
+        let st = status(app, &inner);
+        drop(inner);
+        if let Some(mut proc) = proc {
+            let _ = proc.child.wait();
+        }
+        let _ = app.emit("brain:status", &st);
+    }
+
+    fn fail_turn(&self, app: &AppHandle, error: String) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.busy {
+            self.finish_turn(app, &mut inner, Some(error));
+        }
+        let st = status(app, &inner);
+        drop(inner);
+        let _ = app.emit("brain:status", &st);
+    }
+
+    /// Close the in-progress assistant entry.
+    fn finish_turn(&self, app: &AppHandle, inner: &mut Inner, error: Option<String>) {
+        let pieces = inner.parser.finish();
+        self.apply(app, inner, pieces);
+        if let Some(entry) = current_entry(inner) {
+            entry.done = true;
+            if error.is_some() {
+                entry.error = error;
+            }
+            let _ = app.emit("brain:entry", &*entry);
+        }
+        inner.current = None;
+        inner.busy = false;
+        inner.state = if inner.proc.is_some() { "idle" } else { "offline" };
+        inner.label = None;
+        inner.last_activity = Some(Instant::now());
+    }
+
+    // ---------------------------------------------------------------- stream handling
+
+    fn handle_line(&self, app: &AppHandle, generation: u64, line: &str) {
+        let Ok(msg) = serde_json::from_str::<Value>(line) else { return };
+        let mut inner = self.inner.lock().unwrap();
+        if inner.generation != generation {
+            return;
+        }
+        match msg["type"].as_str() {
+            Some("system") if msg["subtype"] == "init" => {
+                if let Some(id) = msg["session_id"].as_str() {
+                    let config = app.state::<ConfigState>();
+                    if config.snapshot().brain.session_id.as_deref() != Some(id) {
+                        config.update(|c| c.brain.session_id = Some(id.to_string()));
+                    }
+                }
+            }
+            Some("stream_event") => self.on_stream_event(app, &mut inner, &msg["event"]),
+            Some("assistant") => self.on_assistant_message(app, &mut inner, &msg["message"]),
+            Some("user") => {
+                // Tool results came back; Claude is thinking again.
+                if inner.busy && inner.state == "tool" {
+                    inner.state = "thinking";
+                    inner.label = None;
+                    let _ = app.emit("brain:status", status(app, &inner));
+                }
+            }
+            Some("result") => self.on_result(app, &mut inner, &msg),
+            _ => {}
+        }
+    }
+
+    fn on_stream_event(&self, app: &AppHandle, inner: &mut Inner, event: &Value) {
+        let index = event["index"].as_u64().unwrap_or_default();
+        match event["type"].as_str() {
+            Some("message_start") => inner.text_blocks.clear(),
+            Some("content_block_start") => {
+                let block = &event["content_block"];
+                match block["type"].as_str() {
+                    Some("text") => {
+                        inner.text_blocks.insert(index);
+                    }
+                    Some("tool_use") => {
+                        let name = block["name"].as_str().unwrap_or("a tool");
+                        let label = describe_tool(name, &Value::Null);
+                        if let Some(entry) = current_entry(inner) {
+                            entry.tools.push(label.clone());
+                            let slot = entry.tools.len() - 1;
+                            let entry = entry.clone();
+                            if let Some(id) = block["id"].as_str() {
+                                inner.tool_slots.insert(id.to_string(), slot);
+                            }
+                            let _ = app.emit("brain:entry", &entry);
+                        }
+                        inner.state = "tool";
+                        inner.label = Some(label);
+                        let _ = app.emit("brain:status", status(app, inner));
+                    }
+                    _ => {}
+                }
+            }
+            Some("content_block_delta") => {
+                if event["delta"]["type"] == "text_delta" {
+                    let text = event["delta"]["text"].as_str().unwrap_or_default();
+                    let pieces = inner.parser.push(text);
+                    self.apply(app, inner, pieces);
+                }
+            }
+            Some("content_block_stop") if inner.text_blocks.remove(&index) => {
+                let pieces = inner.parser.end_line();
+                self.apply(app, inner, pieces);
+            }
+            _ => {}
+        }
+    }
+
+    /// Complete assistant messages carry the full tool inputs → nicer tool labels.
+    fn on_assistant_message(&self, app: &AppHandle, inner: &mut Inner, message: &Value) {
+        let Some(blocks) = message["content"].as_array() else { return };
+        let mut changed = false;
+        let mut latest = None;
+        for block in blocks.iter().filter(|b| b["type"] == "tool_use") {
+            let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) else { continue };
+            let label = describe_tool(name, &block["input"]);
+            if let Some(&slot) = inner.tool_slots.get(id) {
+                if let Some(entry) = current_entry(inner) {
+                    if let Some(existing) = entry.tools.get_mut(slot) {
+                        *existing = label.clone();
+                        changed = true;
+                    }
+                }
+            }
+            latest = Some(label);
+        }
+        if changed {
+            if let Some(entry) = current_entry(inner) {
+                let _ = app.emit("brain:entry", &*entry);
+            }
+        }
+        if let (Some(label), "tool") = (latest, inner.state) {
+            inner.label = Some(label);
+            let _ = app.emit("brain:status", status(app, inner));
+        }
+    }
+
+    fn on_result(&self, app: &AppHandle, inner: &mut Inner, msg: &Value) {
+        if !inner.busy {
+            return;
+        }
+        let result_text = msg["result"].as_str().unwrap_or_default().to_string();
+        let error = msg["is_error"].as_bool().unwrap_or(false).then(|| friendly_error(&result_text, msg));
+        let denied: Vec<String> = msg["permission_denials"]
+            .as_array()
+            .map(|list| list.iter().filter_map(|d| d["tool_name"].as_str().map(String::from)).collect())
+            .unwrap_or_default();
+
+        // Safety net: if nothing streamed (no partial messages), parse the final text.
+        let streamed_nothing =
+            current_entry(inner).map(|e| e.says.is_empty() && e.detail.is_empty()).unwrap_or(false);
+        if streamed_nothing && error.is_none() && !result_text.is_empty() {
+            inner.parser.reset();
+            let mut pieces = inner.parser.push(&result_text);
+            pieces.extend(inner.parser.finish());
+            self.apply(app, inner, pieces);
+        }
+        if let Some(entry) = current_entry(inner) {
+            entry.denied = denied;
+        }
+        self.finish_turn(app, inner, error);
+        if inner.restart_after_turn {
+            self.kill_locked(app, inner, "Stopped.");
+        }
+        let _ = app.emit("brain:status", status(app, inner));
+    }
+
+    fn apply(&self, app: &AppHandle, inner: &mut Inner, pieces: Vec<Piece>) {
+        if pieces.is_empty() {
+            return;
+        }
+        let Some(entry) = current_entry(inner) else { return };
+        for piece in pieces {
+            match piece {
+                Piece::Mood { mood } => {
+                    entry.mood = Some(mood.clone());
+                    let _ = app.emit("brain:mood", json!({ "mood": mood }));
+                }
+                Piece::Motion { motion } => {
+                    let _ = app.emit("brain:motion", json!({ "motion": motion }));
+                }
+                Piece::Say { en, jp } => {
+                    let say = Say { en, jp };
+                    let _ = app.emit("brain:say", &say);
+                    entry.says.push(say);
+                }
+                Piece::Detail { line } => entry.detail.push_str(&line),
+            }
+        }
+        let _ = app.emit("brain:entry", &*entry);
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn status(app: &AppHandle, inner: &Inner) -> Status {
+    let cfg = app.state::<ConfigState>().snapshot().brain;
+    Status { state: inner.state, label: inner.label.clone(), mode: cfg.mode, permissions: cfg.permissions }
+}
+
+fn next_id(inner: &mut Inner) -> u64 {
+    inner.next_id += 1;
+    inner.next_id
+}
+
+fn push_entry(inner: &mut Inner, entry: Entry) {
+    inner.entries.push(entry);
+    if inner.entries.len() > MAX_ENTRIES {
+        let excess = inner.entries.len() - MAX_ENTRIES;
+        inner.entries.drain(..excess);
+    }
+}
+
+fn current_entry(inner: &mut Inner) -> Option<&mut Entry> {
+    let id = inner.current?;
+    inner.entries.iter_mut().rev().find(|e| e.id == id)
+}
+
+fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> {
+    let (model, effort) = match cfg.mode {
+        BrainMode::Fast => (&cfg.fast_model, &cfg.fast_effort),
+        BrainMode::Deep => (&cfg.deep_model, &cfg.deep_effort),
+    };
+    let mut args: Vec<String> = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--include-partial-messages", "--permission-prompts", "none",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.extend(["--model".into(), model.clone()]);
+    if !effort.is_empty() {
+        args.extend(["--effort".into(), effort.clone()]);
+    }
+    args.extend(["--append-system-prompt-file".into(), persona.display().to_string()]);
+    args.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
+
+    let mut allowed: Vec<&str> = MCP_TOOLS.to_vec();
+    match cfg.permissions {
+        PermissionProfile::Safe => {
+            args.extend(["--restricted".into(), "--tools".into(), SAFE_TOOLS.join(",")]);
+            allowed.extend_from_slice(SAFE_ALLOWED);
+        }
+        PermissionProfile::Inherit => {}
+        PermissionProfile::Full => args.push("--dangerously-skip-permissions".into()),
+    }
+    args.extend(["--allowedTools".into(), allowed.join(",")]);
+    for dir in cfg.add_dirs.iter().filter(|d| !d.trim().is_empty()) {
+        args.extend(["--add-dir".into(), dir.clone()]);
+    }
+    if let Some(session) = cfg.session_id.as_deref().filter(|s| !s.is_empty()) {
+        args.extend(["--resume".into(), session.to_string()]);
+    }
+    args
+}
+
+/// Persona (user override: `<config dir>/persona.md`) and the MCP bridge config.
+fn prepare_files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+    let paths = app.path();
+    let config_dir = paths.app_config_dir().map_err(|e| e.to_string())?;
+    let cache_dir = paths.app_cache_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+
+    let user_persona = config_dir.join("persona.md");
+    let persona = if user_persona.is_file() {
+        user_persona
+    } else {
+        let p = cache_dir.join("persona.md");
+        std::fs::write(&p, PERSONA).map_err(|e| e.to_string())?;
+        p
+    };
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mcp = json!({ "mcpServers": { "companion": {
+        "type": "stdio",
+        "command": exe.display().to_string(),
+        "args": ["--mcp", "--app-pid", std::process::id().to_string()],
+    }}});
+    let mcp_path = cache_dir.join("mcp.json");
+    std::fs::write(&mcp_path, mcp.to_string()).map_err(|e| e.to_string())?;
+    Ok((persona, mcp_path))
+}
+
+fn candidate_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.extend([
+        home.join(".local").join("bin"),
+        home.join(".claude").join("local"),
+        home.join(".npm-global").join("bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+    ]);
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    dirs
+}
+
+fn resolve_claude(cfg: &BrainCfg, home: &Path) -> Option<PathBuf> {
+    if let Some(path) = cfg.claude_path.as_deref().filter(|p| !p.trim().is_empty()) {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
+    let dirs = candidate_dirs(home);
+    names.iter().find_map(|name| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()))
+}
+
+fn extended_path(home: &Path, exe: &Path) -> std::ffi::OsString {
+    let mut dirs = candidate_dirs(home);
+    if let Some(parent) = exe.parent() {
+        dirs.insert(0, parent.to_path_buf());
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+/// Short human label for the widget bubble / chat, e.g. "Reading ~/notes.txt".
+fn describe_tool(name: &str, input: &Value) -> String {
+    let arg = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let with = |verb: &str, value: String| {
+        if value.is_empty() {
+            verb.to_string()
+        } else {
+            format!("{verb} {}", shorten(&value, 48))
+        }
+    };
+    match name {
+        n if n.ends_with("capture_screen") => "Looking at your screen".into(),
+        n if n.ends_with("active_window_info") => "Checking your active window".into(),
+        "Read" => with("Reading", arg("file_path")),
+        "Glob" => with("Looking for", arg("pattern")),
+        "Grep" => with("Searching for", arg("pattern")),
+        "Bash" | "PowerShell" => with("Running", arg("command")),
+        "WebSearch" => with("Searching the web for", arg("query")),
+        "WebFetch" => with("Opening", arg("url")),
+        "Edit" | "Write" | "NotebookEdit" => with("Editing", arg("file_path")),
+        "TodoWrite" => "Planning".into(),
+        other => format!("Using {}", other.trim_start_matches("mcp__")),
+    }
+}
+
+fn shorten(value: &str, max: usize) -> String {
+    let value = value.replace('\n', " ");
+    if value.chars().count() <= max {
+        value
+    } else {
+        format!("{}…", value.chars().take(max).collect::<String>())
+    }
+}
+
+fn friendly_error(result: &str, msg: &Value) -> String {
+    let text = if result.is_empty() {
+        msg["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+    } else {
+        result.to_string()
+    };
+    let lower = text.to_lowercase();
+    if lower.contains("/login") || lower.contains("not logged in") || lower.contains("invalid api key") {
+        "Claude CLI isn't logged in. Open a terminal, run `claude`, and log in.".into()
+    } else if text.is_empty() {
+        "Claude reported an error.".into()
+    } else {
+        text
+    }
+}
+
+/// Hibernation: stop the Claude process (the session id is kept; resumes lazily).
+pub struct BrainService;
+
+impl Service for BrainService {
+    fn name(&self) -> &'static str {
+        "claude-brain"
+    }
+
+    fn suspend(&self, app: &AppHandle) -> Result<(), String> {
+        app.state::<Brain>().stop(app);
+        Ok(())
+    }
+
+    fn resume(&self, _app: &AppHandle) -> Result<(), String> {
+        Ok(()) // started on demand by the next message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_args_restrict_and_resume() {
+        let cfg = BrainCfg { session_id: Some("abc".into()), add_dirs: vec!["/tmp/x".into()], ..Default::default() };
+        let args = build_args(&cfg, Path::new("/p.md"), Path::new("/m.json"));
+        let joined = args.join(" ");
+        assert!(joined.contains("--model haiku --effort low"));
+        assert!(joined.contains("--restricted --tools Read,Glob,Grep,WebSearch,WebFetch,Bash"));
+        assert!(joined.contains("--permission-prompts none"));
+        assert!(joined.contains("mcp__companion__capture_screen"));
+        assert!(joined.contains("--add-dir /tmp/x"));
+        assert!(joined.ends_with("--resume abc"));
+    }
+
+    #[test]
+    fn full_profile_skips_permissions_and_deep_uses_opus() {
+        let cfg = BrainCfg { permissions: PermissionProfile::Full, mode: BrainMode::Deep, ..Default::default() };
+        let args = build_args(&cfg, Path::new("/p.md"), Path::new("/m.json"));
+        assert!(args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(!args.contains(&"--restricted".to_string()));
+        assert!(args.join(" ").contains("--model opus"));
+        assert!(!args.contains(&"--effort".to_string()));
+    }
+
+    #[test]
+    fn tool_labels() {
+        assert_eq!(describe_tool("Read", &json!({ "file_path": "/a/b.txt" })), "Reading /a/b.txt");
+        assert_eq!(describe_tool("mcp__companion__capture_screen", &Value::Null), "Looking at your screen");
+        assert_eq!(describe_tool("Bash", &Value::Null), "Running");
+    }
+}

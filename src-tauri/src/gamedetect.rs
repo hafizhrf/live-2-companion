@@ -1,5 +1,5 @@
 //! Background watcher (every `gaming.pollMs`, default 2 s):
-//! - flushes dirty config to disk,
+//! - flushes dirty config to disk and stops an idle Claude process,
 //! - detects fullscreen apps / listed games and auto-hibernates (Windows),
 //! - auto-restores when the game is gone (only if it was auto-hibernated).
 //!
@@ -21,6 +21,7 @@ pub fn spawn(app: AppHandle) {
             loop {
                 let config = app.state::<ConfigState>();
                 config.flush();
+                app.state::<crate::brain::Brain>().reap_idle(&app);
                 let gaming = config.snapshot().gaming;
                 let interval = Duration::from_millis(gaming.poll_ms.max(500));
                 let hib = app.state::<Hibernation>();
