@@ -1,0 +1,19 @@
+# Dependencies & build output
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Live2D model assets: copyrighted (miHoYo), personal use only — NEVER commit.
+public/models/*
+!public/models/.gitkeep
+
+# Live2D Cubism Core: proprietary license, downloaded by `pnpm fetch-core`.
+public/lib/live2dcubismcore*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/*
+!.vscode/extensions.json

@@ -1,0 +1,158 @@
+//! User config persisted as JSON in the app config dir
+//! (macOS: ~/Library/Application Support/dev.live2companion.app/config.json,
+//!  Windows: %APPDATA%\dev.live2companion.app\config.json).
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WindowCfg {
+    /// Logical position of the widget's top-left corner. `None` = bottom-right of the primary monitor.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Default for WindowCfg {
+    fn default() -> Self {
+        Self { x: None, y: None, width: 380.0, height: 600.0 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HotkeyCfg {
+    /// Toggle Gaming Mode (hard hibernation).
+    pub gaming_mode: String,
+}
+
+impl Default for HotkeyCfg {
+    fn default() -> Self {
+        Self { gaming_mode: "CmdOrCtrl+Shift+M".into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GamingCfg {
+    /// Auto-hibernate when a fullscreen app / listed game is in the foreground (Windows).
+    pub auto_detect: bool,
+    /// Treat any fullscreen foreground app as a game (not only `game_exes`).
+    pub any_fullscreen: bool,
+    pub poll_ms: u64,
+    /// Consecutive positive polls before auto-hibernating.
+    pub trigger_ticks: u32,
+    /// Consecutive negative polls before auto-restoring.
+    pub restore_ticks: u32,
+    /// Executable names (case-insensitive), e.g. "valorant.exe".
+    pub game_exes: Vec<String>,
+}
+
+impl Default for GamingCfg {
+    fn default() -> Self {
+        Self {
+            auto_detect: true,
+            any_fullscreen: true,
+            poll_ms: 2000,
+            trigger_ticks: 2,
+            restore_ticks: 3,
+            game_exes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RenderCfg {
+    pub max_fps: u32,
+    /// Model path relative to the frontend root (`public/`).
+    pub model: String,
+    /// Extra zoom applied after fitting the model into the window.
+    pub model_scale: f64,
+    /// WebView2 browser args (Windows only). Must keep Tauri's default `--disable-features` list.
+    pub webview_args: String,
+    /// Toggleable model props (see `PROPS` in src/live2d/moods.ts), e.g. `{ "pillow": false }`.
+    pub props: BTreeMap<String, bool>,
+}
+
+impl Default for RenderCfg {
+    fn default() -> Self {
+        Self {
+            max_fps: 30,
+            model: "models/huohuo/huohuo.model3.json".into(),
+            model_scale: 1.0,
+            webview_args:
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force_low_power_gpu"
+                    .into(),
+            props: BTreeMap::from([("pillow".to_string(), false)]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Config {
+    pub window: WindowCfg,
+    pub hotkeys: HotkeyCfg,
+    pub gaming: GamingCfg,
+    pub render: RenderCfg,
+}
+
+pub struct ConfigState {
+    inner: Mutex<Config>,
+    path: PathBuf,
+    dirty: AtomicBool,
+}
+
+impl ConfigState {
+    pub fn load(app: &AppHandle) -> Self {
+        let dir = app
+            .path()
+            .app_config_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("live2companion"));
+        let path = dir.join("config.json");
+        let config = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                eprintln!("[config] {} is invalid ({e}); using defaults", path.display());
+                let _ = std::fs::rename(&path, path.with_extension("json.bak"));
+                Config::default()
+            }),
+            Err(_) => Config::default(),
+        };
+        let state = Self { inner: Mutex::new(config), path, dirty: AtomicBool::new(true) };
+        // Write once so the user can find and edit the file.
+        state.flush();
+        state
+    }
+
+    pub fn snapshot(&self) -> Config {
+        self.inner.lock().unwrap().clone()
+    }
+
+    pub fn update(&self, f: impl FnOnce(&mut Config)) {
+        f(&mut self.inner.lock().unwrap());
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    /// Write to disk if anything changed since the last flush.
+    pub fn flush(&self) {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let text = serde_json::to_string_pretty(&self.snapshot()).expect("config serializes");
+        let tmp = self.path.with_extension("json.tmp");
+        let result = std::fs::create_dir_all(self.path.parent().unwrap())
+            .and_then(|_| std::fs::write(&tmp, text))
+            .and_then(|_| std::fs::rename(&tmp, &self.path));
+        if let Err(e) = result {
+            eprintln!("[config] failed to save {}: {e}", self.path.display());
+            self.dirty.store(true, Ordering::Release);
+        }
+    }
+}
