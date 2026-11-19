@@ -71,11 +71,14 @@ pub fn spawn(app: AppHandle) {
 pub fn detect(gaming: &GamingCfg) -> bool {
     #[cfg(windows)]
     {
-        if !gaming.game_exes.is_empty() {
-            if let Some(exe) = win::foreground_exe() {
-                if gaming.game_exes.iter().any(|g| g.eq_ignore_ascii_case(&exe)) {
-                    return true;
-                }
+        let exe = win::foreground_exe();
+        if let Some(exe) = &exe {
+            if gaming.game_exes.iter().any(|g| g.eq_ignore_ascii_case(exe)) {
+                return true;
+            }
+            // Screenshot/recording overlays, Task View, Start… cover the screen but are no games.
+            if gaming.ignore_exes.iter().any(|g| g.eq_ignore_ascii_case(exe)) {
+                return false;
             }
         }
         if gaming.any_fullscreen {

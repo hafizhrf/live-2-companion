@@ -62,8 +62,15 @@ impl Tts {
         }
     }
 
-    /// Synthesize one sentence; blocks until the server is up (first time: model load).
-    pub fn synthesize(&self, app: &AppHandle, text: &str) -> Result<Vec<u8>, String> {
+    /// Synthesize one sentence, streaming the WAV (header, then PCM chunks) to `on_chunk` as it is
+    /// generated. `on_chunk` returns false to cancel. Blocks until the server is up (first time:
+    /// model load).
+    pub fn synthesize(
+        &self,
+        app: &AppHandle,
+        text: &str,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<(), String> {
         let cfg = app.state::<ConfigState>().snapshot().tts;
         if !Self::configured(&cfg) {
             return Err("Voice is not set up.".into());
@@ -90,7 +97,7 @@ impl Tts {
             }
         }
 
-        let result = request(&cfg, text);
+        let result = request(&cfg, text, on_chunk);
         if let Err(e) = &result {
             if e.starts_with("connect:") {
                 // The server went away (crash / killed): start fresh next time.
@@ -246,35 +253,59 @@ fn healthy(port: u16) -> bool {
         .is_ok_and(|r| r.status().is_success())
 }
 
-fn request(cfg: &TtsCfg, text: &str) -> Result<Vec<u8>, String> {
-    let mut req = agent(Duration::from_secs(60))
-        .get(&format!("http://127.0.0.1:{}/tts", cfg.port))
-        .query("text", text)
-        .query("text_lang", &cfg.text_lang)
-        .query("ref_audio_path", cfg.ref_audio.as_deref().unwrap_or_default())
-        .query("prompt_text", &cfg.ref_text)
-        .query("prompt_lang", &cfg.ref_lang)
-        .query("media_type", "wav")
-        .query("streaming_mode", "false");
+fn request(cfg: &TtsCfg, text: &str, on_chunk: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), String> {
+    let text = crate::speech::speakable_ja(text);
+    if text.is_empty() {
+        return Ok(()); // nothing speakable: the widget shows a silent subtitle
+    }
+    // Natural phrasing: split only at 。 (cut5 also breaks at 、 and every ".", with a pause each
+    // time), and shorter gaps between fragments. `tts.params` can override both.
+    let mut params: std::collections::BTreeMap<String, String> = [
+        ("text_split_method", "cut3"),
+        ("fragment_interval", "0.2"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
     for (key, value) in &cfg.params {
         let value = match value {
             serde_json::Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        req = req.query(key, &value);
+        params.insert(key.clone(), value);
+    }
+    let mut req = agent(Duration::from_secs(60))
+        .get(&format!("http://127.0.0.1:{}/tts", cfg.port))
+        .query("text", &text)
+        .query("text_lang", &cfg.text_lang)
+        .query("ref_audio_path", cfg.ref_audio.as_deref().unwrap_or_default())
+        .query("prompt_text", &cfg.ref_text)
+        .query("prompt_lang", &cfg.ref_lang)
+        .query("media_type", "wav")
+        // 0 = whole sentence at once; 1–3 = chunked (3 = fastest first audio, lower quality).
+        .query("streaming_mode", &cfg.streaming_mode.min(3).to_string());
+    for (key, value) in &params {
+        req = req.query(key, value);
     }
     let resp = req.call().map_err(|e| format!("connect: {e}"))?;
     let status = resp.status();
-    let body = resp
-        .into_body()
-        .with_config()
-        .limit(64 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| format!("connect: {e}"))?;
+    let mut body = resp.into_body();
     if !status.is_success() {
-        return Err(format!("Voice engine error {status}: {}", String::from_utf8_lossy(&body)));
+        let msg = body.read_to_string().unwrap_or_default();
+        return Err(format!("Voice engine error {status}: {msg}"));
     }
-    Ok(body)
+    let mut reader = body.as_reader();
+    let mut buf = vec![0u8; 32 * 1024];
+    loop {
+        use std::io::Read;
+        let n = reader.read(&mut buf).map_err(|e| format!("connect: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        if !on_chunk(&buf[..n]) {
+            return Ok(()); // cancelled: dropping the connection stops the generation
+        }
+    }
 }
 
 #[cfg(windows)]

@@ -15,7 +15,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let cfg = app.state::<ConfigState>().snapshot();
     let (width, height) = (cfg.window.width, cfg.window.height);
     let (x, y) = match (cfg.window.x, cfg.window.y) {
-        (Some(x), Some(y)) if feet_visible(app, x, y, width, height) => (x, y),
+        (Some(x), Some(y)) if on_some_monitor(app, x, y, width, height) => (x, y),
         _ => default_position(app, width, height),
     };
 
@@ -131,15 +131,15 @@ mod taskbar {
     }
 }
 
-/// Whether her feet (the window's bottom-center, a bit up) are inside some monitor's work area,
-/// i.e. a saved position will not put her behind the taskbar or off-screen.
-fn feet_visible(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> bool {
-    let (fx, fy) = (x + width / 2.0, y + height - 40.0);
+/// Whether a saved position still shows her: the middle of the window is on some monitor (e.g.
+/// not after that monitor was unplugged). Parking her low, partly behind the taskbar, is fine.
+fn on_some_monitor(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> bool {
+    let (cx, cy) = (x + width / 2.0, y + height / 2.0);
     app.available_monitors().unwrap_or_default().iter().any(|m| {
-        let (s, a) = (m.scale_factor(), m.work_area());
-        let (ax, ay) = (a.position.x as f64 / s, a.position.y as f64 / s);
-        let (aw, ah) = (a.size.width as f64 / s, a.size.height as f64 / s);
-        fx >= ax && fx <= ax + aw && fy >= ay && fy <= ay + ah
+        let s = m.scale_factor();
+        let (mx, my) = (m.position().x as f64 / s, m.position().y as f64 / s);
+        let (mw, mh) = (m.size().width as f64 / s, m.size().height as f64 / s);
+        cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
     })
 }
 
@@ -306,7 +306,7 @@ fn make_palette_panel(app: &AppHandle) {
         }
     });
 }
-const DETAIL_SIZE: (f64, f64) = (440.0, 600.0);
+const DETAIL_SIZE: (f64, f64) = (460.0, 640.0);
 
 /// Work area (logical x, y, w, h) of the monitor under the cursor, else the primary monitor.
 fn active_work_area(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
@@ -424,6 +424,13 @@ pub fn open_detail(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         builder = builder.additional_browser_args(&browser_args(app));
     }
     let detail = builder.build()?;
+    // `inner_size` excludes the title bar and borders: now that the real outer size is known,
+    // place it again so the whole window clears the taskbar.
+    if let (Ok(outer), Ok(scale)) = (detail.outer_size(), detail.scale_factor()) {
+        let outer = outer.to_logical::<f64>(scale);
+        let (x, y) = beside_widget(app, outer.width, outer.height);
+        let _ = detail.set_position(tauri::LogicalPosition::new(x, y));
+    }
     let _ = detail.set_focus();
     Ok(detail)
 }
@@ -453,8 +460,9 @@ fn beside_widget(app: &AppHandle, w: f64, h: f64) -> (f64, f64) {
         bottom = top + area.size.height as f64 / s;
     }
     let x = if pos.x - w - 8.0 >= left { pos.x - w - 8.0 } else { pos.x + size.width + 8.0 };
-    let y = (pos.y + size.height).min(bottom) - h;
-    (x.clamp(left, (right - w).max(left)), y.clamp(top, (bottom - h).max(top)))
+    // Bottoms aligned with her feet, but a little above the taskbar.
+    let y = (pos.y + size.height).min(bottom - 8.0) - h;
+    (x.clamp(left, (right - w).max(left)), y.clamp(top, (bottom - 8.0 - h).max(top)))
 }
 
 /// Run `f` (a screen capture) with the palette/detail windows hidden so they are not in the shot.

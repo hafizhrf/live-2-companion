@@ -9,18 +9,23 @@
   <body>
     <header>
       <div class="status"><span class="dot" id="dot"></span><span id="state"></span></div>
-      <button class="btn primary" id="ask" title="Ask Huohuo">Ask…</button>
-      <button class="btn" id="new" title="Start a new conversation">New</button>
-    </header>
 
-    <div class="perm" id="perm-row">
-      <label for="perm">Laptop access</label>
-      <select id="perm">
-        <option value="safe">Safe: read files, web, basic system info</option>
-        <option value="inherit">Same as my Claude Code settings</option>
-        <option value="full">Full: run anything without asking</option>
-      </select>
-    </div>
+      <div class="dropdown" id="access">
+        <button class="dd-button" id="access-button" aria-haspopup="listbox" aria-expanded="false" title="Laptop access">
+          <span class="dd-icon" id="access-icon"></span>
+          <span class="dd-label" id="access-label"></span>
+          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+        </button>
+        <div class="dd-menu" id="access-menu" role="listbox" hidden>
+          <div class="dd-title">Laptop access</div>
+        </div>
+      </div>
+
+      <button class="btn" id="new" title="Start a new conversation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        New chat
+      </button>
+    </header>
 
     <div class="notice" id="notice" hidden>
       <span id="notice-text"></span>
@@ -29,10 +34,43 @@
 
     <main id="log">
       <div class="empty" id="empty">
+        <div class="empty-mark">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></svg>
+        </div>
         <p>No conversation yet.</p>
-        <p class="hint">Press <kbd id="ask-key"></kbd> to ask Huohuo something.</p>
+        <p class="hint">Ask Huohuo anything below, or press <kbd id="ask-key"></kbd> anywhere.</p>
       </div>
     </main>
+
+    <footer class="composer" id="composer">
+      <div class="attachment" id="attach" hidden>
+        <img id="thumb" alt="Screenshot" />
+        <span>Screenshot attached</span>
+        <button class="link" id="unattach">Remove</button>
+      </div>
+      <div class="field">
+        <textarea id="input" rows="1" placeholder="Ask Huohuo anything…" spellcheck="false"></textarea>
+        <div class="tools-row">
+          <button class="chip" id="look" title="Show Huohuo your screen">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            Screen
+          </button>
+          <div class="seg" id="mode" title="Fast: quick chat · Deep: code and hard questions">
+            <button data-mode="fast">Fast</button>
+            <button data-mode="deep">Deep</button>
+          </div>
+          <span class="spacer"></span>
+          <span class="keyhint"><kbd>↵</kbd> send · <kbd>⇧↵</kbd> new line</span>
+          <button class="send" id="send" title="Send (Enter)" disabled>
+            <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+            <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /></svg>
+          </button>
+        </div>
+      </div>
+    </footer>
     <script type="module" src="/src/detail/main.ts"></script>
   </body>
 </html>

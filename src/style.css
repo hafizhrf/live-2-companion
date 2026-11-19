@@ -48,7 +48,8 @@ canvas#stage {
   box-shadow:
     0 10px 24px rgba(15, 23, 42, 0.16),
     0 2px 6px rgba(15, 23, 42, 0.08);
-  font: 500 calc(13.5px * var(--ui))/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 450 calc(14px * var(--ui))/1.42 "Fredoka Variable", "Fredoka", system-ui, sans-serif;
+  letter-spacing: 0.01em;
   pointer-events: none;
   /* Hidden: shrunk into the tail. */
   opacity: 0;
@@ -154,22 +155,24 @@ canvas#stage {
 .pill {
   position: fixed;
   bottom: var(--anchor-bottom);
-  left: var(--anchor-x);
+  /* Set by Bubble.positionPill(): centered over her head, clamped to the visible screen. */
+  left: var(--pill-left, 50%);
   display: flex;
   align-items: center;
   gap: 0.58em;
-  max-width: calc(100% - 40px);
+  max-width: var(--pill-max, calc(100% - 40px));
+  box-sizing: border-box;
   padding: 0.42em 1em 0.42em 0.83em;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid #dfe5ea;
   box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14);
   color: var(--teal);
-  font: 600 calc(12px * var(--ui))/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 550 calc(12.5px * var(--ui))/1.2 "Fredoka Variable", "Fredoka", system-ui, sans-serif;
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
-  transform: translate(-50%, calc(8px - var(--lift, 0px))) scale(0.9);
+  transform: translateY(calc(8px - var(--lift, 0px))) scale(0.9);
   transition:
     opacity 220ms ease,
     transform 460ms var(--spring);
@@ -177,10 +180,11 @@ canvas#stage {
 
 .pill.show {
   opacity: 1;
-  transform: translate(-50%, calc(0px - var(--lift, 0px))) scale(1);
+  transform: translateY(calc(0px - var(--lift, 0px))) scale(1);
 }
 
 #pill-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

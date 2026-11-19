@@ -1,15 +1,23 @@
-// Conversation detail window (light): full history with tool activity and the long-form
-// `@detail` answers rendered as markdown. Questions are asked through the palette.
+// Conversation window (light): full history with tool activity and the long-form `@detail`
+// answers rendered as markdown, a composer to ask from here, and the laptop access picker.
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { brain, isBusy, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { brain, isBusy, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = $<HTMLElement>("log");
 const empty = $<HTMLElement>("empty");
 const dot = $<HTMLElement>("dot");
 const stateText = $<HTMLElement>("state");
-const perm = $<HTMLSelectElement>("perm");
+const access = $<HTMLElement>("access");
+const accessButton = $<HTMLButtonElement>("access-button");
+const accessMenu = $<HTMLElement>("access-menu");
+const input = $<HTMLTextAreaElement>("input");
+const send = $<HTMLButtonElement>("send");
+const look = $<HTMLButtonElement>("look");
+const attach = $<HTMLElement>("attach");
+const thumb = $<HTMLImageElement>("thumb");
 const notice = $<HTMLElement>("notice");
 const noticeText = $<HTMLElement>("notice-text");
 const noticeActions = $<HTMLElement>("notice-actions");
@@ -101,8 +109,11 @@ function applyStatus(next: BrainStatus): void {
     : next.state === "thinking" ? "Thinking…"
     : next.state === "idle" ? `Ready · ${mode}`
     : `Resting · ${mode} (wakes on your next question)`;
-  perm.value = next.permissions;
-  $<HTMLElement>("perm-row").classList.toggle("full", next.permissions === "full");
+  showAccess(next.permissions);
+  document.querySelectorAll<HTMLButtonElement>("#mode button").forEach((b) =>
+    b.classList.toggle("on", b.dataset.mode === next.mode),
+  );
+  updateSend();
 }
 
 function showNotice(text: string, actions: { label: string; run: () => void }[] = [], ms = 6000): void {
@@ -122,12 +133,72 @@ function showNotice(text: string, actions: { label: string; run: () => void }[] 
   if (ms > 0) noticeTimer = window.setTimeout(() => (notice.hidden = true), ms);
 }
 
-perm.addEventListener("change", () => {
-  const next = perm.value as PermissionProfile;
-  if (status) perm.value = status.permissions; // applied once confirmed
+// ---------------------------------------------------------------- laptop access dropdown
+
+const ICONS = {
+  shield: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/>',
+  spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+  bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+};
+
+const PROFILES: { id: PermissionProfile; name: string; desc: string; icon: keyof typeof ICONS }[] = [
+  { id: "safe", name: "Safe", desc: "Reads files, searches the web, checks basic system info.", icon: "shield" },
+  { id: "assistant", name: "Assistant", desc: "Opens apps, runs commands, edits files. Never deletes.", icon: "spark" },
+  { id: "inherit", name: "My Claude Code settings", desc: "Only what your Claude Code setup allows without asking.", icon: "gear" },
+  { id: "full", name: "Full access", desc: "Runs anything without asking, including deleting.", icon: "bolt" },
+];
+
+const svg = (icon: keyof typeof ICONS) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[icon]}</svg>`;
+let activeIndex = 0;
+
+const options = PROFILES.map((p, i) => {
+  const option = el("button", `dd-option${p.id === "full" ? " danger" : ""}`) as HTMLButtonElement;
+  option.setAttribute("role", "option");
+  option.dataset.value = p.id;
+  option.innerHTML =
+    `<span class="dd-icon tone-${p.id}">${svg(p.icon)}</span>` +
+    `<span class="name"></span>` +
+    `<svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>` +
+    `<span class="desc"></span>`;
+  (option.querySelector(".name") as HTMLElement).textContent = p.name;
+  (option.querySelector(".desc") as HTMLElement).textContent = p.desc;
+  option.addEventListener("click", () => chooseAccess(p.id));
+  option.addEventListener("mousemove", () => setActive(i));
+  accessMenu.append(option);
+  return option;
+});
+
+function showAccess(id: PermissionProfile): void {
+  const profile = PROFILES.find((p) => p.id === id) ?? PROFILES[0];
+  const icon = $<HTMLElement>("access-icon");
+  icon.className = `dd-icon tone-${profile.id}`;
+  icon.innerHTML = svg(profile.icon);
+  $<HTMLElement>("access-label").textContent = profile.name;
+  accessButton.title = `Laptop access: ${profile.name}. ${profile.desc}`;
+  access.classList.toggle("full", id === "full");
+  options.forEach((o) => o.setAttribute("aria-selected", String(o.dataset.value === id)));
+}
+
+function setActive(i: number): void {
+  activeIndex = (i + options.length) % options.length;
+  options.forEach((o, k) => o.classList.toggle("active", k === activeIndex));
+}
+
+function openMenu(open: boolean): void {
+  accessMenu.hidden = !open;
+  access.classList.toggle("open", open);
+  accessButton.setAttribute("aria-expanded", String(open));
+  if (open) setActive(Math.max(0, PROFILES.findIndex((p) => p.id === status?.permissions)));
+}
+
+function chooseAccess(next: PermissionProfile): void {
+  openMenu(false);
+  accessButton.focus();
+  if (next === status?.permissions) return;
   if (next === "full") {
     showNotice(
-      "Full access lets Claude run any command and edit any file without asking.",
+      "Full access lets Huohuo run any command and delete files without asking.",
       [
         { label: "Enable", run: () => void brain.setPermissions("full") },
         { label: "Cancel", run: () => {} },
@@ -137,12 +208,123 @@ perm.addEventListener("change", () => {
   } else {
     void brain.setPermissions(next);
   }
-});
+}
 
-$<HTMLButtonElement>("ask").addEventListener("click", () => void brain.togglePalette());
-$<HTMLButtonElement>("new").addEventListener("click", () => void brain.newChat());
+accessButton.addEventListener("click", () => openMenu(accessMenu.hidden));
+accessButton.addEventListener("keydown", (e) => {
+  if (accessMenu.hidden && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    e.preventDefault();
+    openMenu(true);
+  } else if (!accessMenu.hidden) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive(activeIndex + (e.key === "ArrowDown" ? 1 : -1));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      chooseAccess(PROFILES[activeIndex].id);
+    } else if (e.key === "Escape") {
+      e.stopPropagation();
+      openMenu(false);
+    }
+  }
+});
+document.addEventListener("mousedown", (e) => {
+  if (!access.contains(e.target as Node)) openMenu(false);
+});
+window.addEventListener("blur", () => openMenu(false));
+
+// ---------------------------------------------------------------- composer
+
+let capturing = false;
+
+function autosize(): void {
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
+}
+
+function updateSend(): void {
+  const busy = status ? isBusy(status) : false;
+  send.classList.toggle("stop", busy);
+  send.title = busy ? "Stop" : "Send (Enter)";
+  send.disabled = !busy && !input.value.trim() && attach.hidden;
+}
+
+function showAttachment(thumbB64: string | null): void {
+  attach.hidden = !thumbB64;
+  look.classList.toggle("on", !!thumbB64);
+  if (thumbB64) thumb.src = `data:image/jpeg;base64,${thumbB64}`;
+  updateSend();
+}
+
+async function submit(): Promise<void> {
+  if (status && isBusy(status)) return;
+  const text = input.value.trim();
+  if (!text && attach.hidden) return;
+  input.value = "";
+  autosize();
+  updateSend();
+  try {
+    await brain.send(text);
+  } catch (err) {
+    input.value = text; // keep what they typed
+    autosize();
+    updateSend();
+    showNotice(String(err));
+  }
+}
+
+input.addEventListener("input", () => {
+  autosize();
+  updateSend();
+});
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    void submit();
+  }
+});
+send.addEventListener("click", () => {
+  if (status && isBusy(status)) void brain.stop();
+  else void submit();
+  input.focus();
+});
+look.addEventListener("click", async () => {
+  if (!attach.hidden) {
+    await brain.clearAttachment();
+    return;
+  }
+  capturing = true; // this window is hidden for the capture
+  try {
+    showAttachment(await brain.attachScreen());
+  } catch (err) {
+    showNotice(String(err));
+  } finally {
+    capturing = false;
+    await getCurrentWindow().setFocus();
+    input.focus();
+  }
+});
+$<HTMLButtonElement>("unattach").addEventListener("click", () => void brain.clearAttachment());
+document.querySelectorAll<HTMLButtonElement>("#mode button").forEach((button) =>
+  button.addEventListener("click", () => {
+    void brain.setMode(button.dataset.mode as BrainMode);
+    input.focus();
+  }),
+);
+
+$<HTMLButtonElement>("new").addEventListener("click", () => {
+  void brain.newChat();
+  input.focus();
+});
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") void brain.closeDetail();
+  // Esc closes the window, unless it is clearing a draft or closing the menu.
+  if (e.key !== "Escape" || capturing) return;
+  if (!accessMenu.hidden) openMenu(false);
+  else if (document.activeElement === input && input.value) {
+    input.value = "";
+    autosize();
+    updateSend();
+  } else void brain.closeDetail();
 });
 
 // Links must not navigate this window: copy them instead.
@@ -159,9 +341,12 @@ async function boot(): Promise<void> {
   await brain.on.entry(upsert);
   await brain.on.status(applyStatus);
   await brain.on.reset(clearLog);
+  await brain.on.attachment(({ thumb: t }) => showAttachment(t));
   const snapshot = await brain.snapshot();
   snapshot.entries.forEach(upsert);
   applyStatus(snapshot.status);
+  showAttachment(snapshot.attachment);
+  input.focus();
 }
 
 void boot();

@@ -6,6 +6,7 @@ mod hibernate;
 mod mcp;
 mod protocol;
 mod screen;
+mod speech;
 mod tray;
 mod tts;
 mod window;
@@ -125,13 +126,34 @@ fn tts_settings(config: tauri::State<'_, ConfigState>) -> TtsSettings {
     tts_settings_of(&config.snapshot())
 }
 
-/// Synthesize one Japanese line; returns WAV bytes.
+/// Streams with an id below this are cancelled (the widget cleared or skipped them).
+static TTS_CANCEL_BELOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Synthesize one Japanese line, streaming the WAV (header, then PCM chunks) as raw messages on
+/// `channel`. Resolves when the stream is complete (or cancelled).
 #[tauri::command]
-async fn tts_speak(app: AppHandle, text: String) -> Result<tauri::ipc::Response, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Tts>().synthesize(&app, &text))
-        .await
-        .map_err(|e| e.to_string())?
-        .map(tauri::ipc::Response::new)
+async fn tts_stream(
+    app: AppHandle,
+    id: u64,
+    text: String,
+    channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut on_chunk = |bytes: &[u8]| {
+            id >= TTS_CANCEL_BELOW.load(Ordering::SeqCst)
+                && channel.send(tauri::ipc::InvokeResponseBody::Raw(bytes.to_vec())).is_ok()
+        };
+        app.state::<Tts>().synthesize(&app, &text, &mut on_chunk)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Cancel every stream with an id below `below`.
+#[tauri::command]
+fn tts_cancel(below: u64) {
+    TTS_CANCEL_BELOW.fetch_max(below, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -368,7 +390,8 @@ pub fn run() {
             brain_snapshot,
             brain_send,
             tts_settings,
-            tts_speak,
+            tts_stream,
+            tts_cancel,
             tts_set,
             brain_attach_screen,
             brain_clear_attachment,

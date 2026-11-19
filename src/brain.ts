@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type BrainMode = "fast" | "deep";
-export type PermissionProfile = "safe" | "inherit" | "full";
+export type PermissionProfile = "safe" | "assistant" | "inherit" | "full";
 
 export interface Say {
   en: string;

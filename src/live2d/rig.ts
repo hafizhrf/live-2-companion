@@ -199,7 +199,19 @@ export class Rig {
     const { values } = this.raw.parameters;
     this.applyAttention(values, dt);
     this.applyFace(values, dt);
+    this.applyMouth(values);
     for (const [i, value] of this.forced) values[i] = value;
+  }
+
+  // ---------------------------------------------------------------- lip-sync
+
+  /** Mouth openness 0..1 from the voice (null = no voice): opens the mouth on top of motions. */
+  mouthSource: (() => number) | null = null;
+
+  private applyMouth(values: Float32Array): void {
+    const open = this.mouthSource?.() ?? 0;
+    const i = this.paramIndex.get("ParamMouthOpenY");
+    if (i !== undefined && open > 0.01) values[i] = Math.max(values[i], open);
   }
 
   // ---------------------------------------------------------------- face (mood expressions)

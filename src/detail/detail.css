@@ -34,7 +34,7 @@ header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -74,50 +74,225 @@ header {
   }
 }
 
+svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 1px solid var(--line);
   background: #fff;
   color: var(--text);
   border-radius: 8px;
-  padding: 4px 12px;
+  padding: 5px 10px;
   font: inherit;
   font-size: 12.5px;
   cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .btn:hover {
   background: var(--soft);
+  border-color: #d3d8df;
 }
 
-.btn.primary {
-  background: var(--teal);
-  border-color: var(--teal);
-  color: #fff;
+/* ---------------------------------------------------------------- custom dropdown */
+
+.dropdown {
+  position: relative;
+  flex: none;
 }
 
-.perm {
-  display: flex;
+.dd-button {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--line);
+  gap: 6px;
+  max-width: 190px;
+  padding: 5px 8px 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
   font-size: 12.5px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.dd-button:hover,
+.dropdown.open .dd-button {
+  background: var(--soft);
+  border-color: #d3d8df;
+}
+
+.dd-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--teal-soft);
+  border-color: var(--teal);
+}
+
+.dd-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chev {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex: none;
+  transition: transform 160ms ease;
+}
+
+.dropdown.open .chev {
+  transform: rotate(180deg);
+}
+
+.dd-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  color: var(--tone);
+  background: var(--tone-soft);
+}
+
+.dd-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.dd-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  width: 290px;
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow:
+    0 12px 32px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  transform-origin: top right;
+  animation: pop 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dd-menu[hidden] {
+  display: none;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+.dd-title {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--muted);
 }
 
-.perm select {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  padding: 3px 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #fff;
+.dd-option {
+  display: grid;
+  grid-template-columns: 18px 1fr 14px;
+  gap: 2px 10px;
+  align-items: start;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.perm.full select {
-  border-color: var(--red);
+.dd-option .dd-icon {
+  grid-row: span 2;
+  margin-top: 1px;
+}
+
+.dd-option .name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dd-option .desc {
+  grid-column: 2;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.dd-option .check {
+  grid-row: 1;
+  grid-column: 3;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--teal);
+  visibility: hidden;
+}
+
+.dd-option[aria-selected="true"] .check {
+  visibility: visible;
+}
+
+.dd-option:hover,
+.dd-option.active {
+  background: var(--soft);
+}
+
+.dd-option.danger .name {
+  color: var(--red);
+}
+
+.tone-safe {
+  --tone: var(--teal);
+  --tone-soft: var(--teal-soft);
+}
+
+.tone-assistant {
+  --tone: #4f6bd8;
+  --tone-soft: #e8edfc;
+}
+
+.tone-inherit {
+  --tone: var(--muted);
+  --tone-soft: #eef0f3;
+}
+
+.tone-full {
+  --tone: var(--red);
+  --tone-soft: #fbe9e9;
+}
+
+.dropdown.full .dd-button {
+  border-color: #efc4c4;
   color: var(--red);
 }
 
@@ -166,6 +341,28 @@ main {
   margin: auto;
   text-align: center;
   color: var(--muted);
+}
+
+.empty p {
+  margin: 4px 0;
+}
+
+.empty-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 6px;
+  border-radius: 12px;
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.empty-mark svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  stroke: none;
 }
 
 .empty .hint {
@@ -340,6 +537,203 @@ kbd {
 .detail td {
   border: 1px solid var(--line);
   padding: 3px 7px;
+}
+
+/* ---------------------------------------------------------------- composer */
+
+.composer {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.attachment {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.attachment[hidden] {
+  display: none;
+}
+
+.attachment img {
+  height: 34px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.link {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--teal);
+  cursor: pointer;
+}
+
+.field {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.field:focus-within {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-soft);
+}
+
+.field textarea {
+  display: block;
+  width: 100%;
+  max-height: 150px;
+  padding: 10px 12px 4px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.45;
+}
+
+.field textarea::placeholder {
+  color: #9aa1ab;
+}
+
+.tools-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 6px 8px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.chip svg {
+  width: 14px;
+  height: 14px;
+}
+
+.chip:hover {
+  background: var(--soft);
+  color: var(--text);
+}
+
+.chip.on {
+  background: var(--teal-soft);
+  border-color: transparent;
+  color: var(--teal);
+}
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.seg button {
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.seg button.on {
+  background: #fff;
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.keyhint {
+  font-size: 11px;
+  color: #9aa1ab;
+  white-space: nowrap;
+}
+
+@media (max-width: 430px) {
+  .keyhint {
+    display: none;
+  }
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--teal);
+  color: #fff;
+  cursor: pointer;
+  flex: none;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.send svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.4;
+}
+
+.send:hover:not(:disabled) {
+  background: #188a7d;
+}
+
+.send:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.send:disabled {
+  background: #c9d3d1;
+  cursor: default;
+}
+
+.send .i-stop {
+  display: none;
+  fill: currentColor;
+  stroke: none;
+}
+
+.send.stop {
+  background: var(--text);
+}
+
+.send.stop .i-send {
+  display: none;
+}
+
+.send.stop .i-stop {
+  display: block;
 }
 
 ::-webkit-scrollbar {

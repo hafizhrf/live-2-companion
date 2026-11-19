@@ -22,6 +22,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 xcap = "0.9"
 # HTTP to the local GPT-SoVITS server (blocking, small).
 ureq = { version = "3", default-features = false }
+regex = "1"
 
 # Spotlight-like palette on macOS: a non-activating NSPanel can take keyboard focus even though
 # the app has no Dock icon (Accessory policy) and never becomes the active app.

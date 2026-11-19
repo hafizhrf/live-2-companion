@@ -1,3 +1,4 @@
+import "@fontsource-variable/fredoka"; // the speech bubble's rounded, playful font (OFL)
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 import { ipc, type WidgetSettings } from "./ipc";
@@ -109,7 +110,8 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble
   });
   tester.extraHit = (x, y) => bubble.hits(x, y);
   let lastState: BrainStatus["state"] = "offline";
-  const voice = await Voice.create(stage.model, bubble);
+  const voice = await Voice.create(bubble);
+  stage.setMouthSource(() => voice.mouthOpen());
 
   await brain.on.say((line) => voice.speak(line));
   await brain.on.entry((entry) => {
@@ -206,6 +208,11 @@ async function boot(): Promise<void> {
   });
 
   await ipc.ready();
+
+  if (import.meta.env.DEV) {
+    await document.fonts.load('16px "Fredoka Variable"');
+    console.warn(`[font] bubble font loaded: ${document.fonts.check('16px "Fredoka Variable"')}`);
+  }
 }
 
 boot().catch((err) => showError(String(err)));

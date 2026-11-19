@@ -1,9 +1,10 @@
 // Her voice: each spoken line's JP text is synthesized by the local GPT-SoVITS server (via the
-// Rust core) as soon as it arrives, then the lines play in order with lip-sync while the bubble
-// reveals the matching EN subtitle. Any failure falls back to a silent subtitle.
-import { invoke } from "@tauri-apps/api/core";
+// Rust core) and *streamed*: playback starts with the first chunk (~0.5 s), while the rest is
+// still being generated. Lines play in order with lip-sync, the bubble shows the matching EN
+// subtitle when its audio starts, and any failure falls back to a silent subtitle.
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Live2DModel } from "pixi-live2d-display-lipsyncpatch/cubism4";
+import { PcmPlayer } from "./audio";
 import type { Say } from "./brain";
 import type { Bubble } from "./bubble";
 
@@ -17,36 +18,84 @@ export interface TtsSettings {
 export const tts = {
   settings: () => invoke<TtsSettings>("tts_settings"),
   set: (change: { volume?: number; muted?: boolean }) => invoke<TtsSettings>("tts_set", change),
-  speak: (text: string) => invoke<ArrayBuffer>("tts_speak", { text }),
 };
 
-/** Longest wait for one line's audio (the first one may include loading the model). */
-const AUDIO_TIMEOUT_MS = 45_000;
+/** Longest wait for a line's first audio (the first one may include loading the model). */
+const FIRST_AUDIO_TIMEOUT_MS = 45_000;
+/** Bytes of the streamed WAV header; anything beyond it is audio. */
+const HEADER_BYTES = 44;
+
+let nextStreamId = 1;
+
+/** One line's audio stream from the core; chunks are kept so playback can start any time. */
+class Download {
+  readonly id = nextStreamId++;
+  readonly chunks: ArrayBuffer[] = [];
+  bytes = 0;
+  finished = false;
+  private wake: (() => void)[] = [];
+
+  constructor(private readonly text: string) {}
+
+  /** Runs the stream to completion (never rejects). */
+  async run(): Promise<void> {
+    const channel = new Channel<ArrayBuffer>((chunk) => {
+      this.chunks.push(chunk);
+      this.bytes += chunk.byteLength;
+      this.notify();
+    });
+    try {
+      await invoke("tts_stream", { id: this.id, text: this.text, channel });
+    } catch (err) {
+      console.warn("[voice]", err);
+    }
+    this.finished = true;
+    this.notify();
+  }
+
+  get hasAudio(): boolean {
+    return this.bytes > HEADER_BYTES;
+  }
+
+  /** Resolves on the next chunk or the end of the stream. */
+  changed(): Promise<void> {
+    return new Promise((r) => this.wake.push(r));
+  }
+
+  private notify(): void {
+    const wake = this.wake;
+    this.wake = [];
+    wake.forEach((r) => r());
+  }
+}
 
 /** A spoken line, or a mood change that takes effect right before the next line. */
-type Item =
-  | { kind: "line"; line: Say; audio: Promise<ArrayBuffer | null> | null }
-  | { kind: "mood"; mood: string };
+type Item = { kind: "line"; line: Say; download: Download | null } | { kind: "mood"; mood: string };
 
 export class Voice {
   private queue: Item[] = [];
   private running = false;
   private generation = 0;
   private idleCallbacks: (() => void)[] = [];
+  /** Streams run one after another (the engine works on one sentence at a time anyway). */
+  private downloads: Promise<void> = Promise.resolve();
+  private readonly player = new PcmPlayer();
+  /** Learned speaking rate, to pace the subtitle before a line's total length is known. */
+  private msPerChar = 170;
   /** Applies a mood (expression/face/motion) at the moment its line starts. */
   onMood: (mood: string) => void = () => {};
 
   private constructor(
-    private readonly model: Live2DModel,
     private readonly bubble: Bubble,
     public settings: TtsSettings,
   ) {}
 
-  static async create(model: Live2DModel, bubble: Bubble): Promise<Voice> {
-    const voice = new Voice(model, bubble, await tts.settings());
+  static async create(bubble: Bubble): Promise<Voice> {
+    const voice = new Voice(bubble, await tts.settings());
     await listen<TtsSettings>("tts:settings", (e) => {
       voice.settings = e.payload;
-      if (e.payload.muted) voice.model.stopSpeaking();
+      voice.player.setVolume(e.payload.volume);
+      if (e.payload.muted) voice.player.stopAll();
     });
     return voice;
   }
@@ -55,16 +104,21 @@ export class Voice {
     return this.settings.available && !this.settings.muted;
   }
 
-  /** Queue a line. Synthesis starts right away, so it overlaps with earlier lines playing. */
+  /** Mouth openness 0..1 for lip-sync (call once per frame). */
+  mouthOpen(): number {
+    return this.player.mouthOpen();
+  }
+
+  /** Queue a line. Its stream starts as soon as the previous line's stream has finished. */
   speak(line: Say): void {
     const jp = line.jp?.trim();
-    const audio = this.active && jp
-      ? tts.speak(jp).catch((err) => {
-          console.warn("[voice]", err);
-          return null;
-        })
-      : null;
-    this.queue.push({ kind: "line", line, audio });
+    let download: Download | null = null;
+    if (this.active && jp) {
+      const dl = new Download(jp);
+      download = dl;
+      this.downloads = this.downloads.then(() => dl.run());
+    }
+    this.queue.push({ kind: "line", line, download });
     if (!this.running) void this.pump();
   }
 
@@ -84,7 +138,9 @@ export class Voice {
     this.generation++;
     this.queue = [];
     this.idleCallbacks = [];
-    this.model.stopSpeaking();
+    this.running = false;
+    void invoke("tts_cancel", { below: nextStreamId });
+    this.player.stopAll();
   }
 
   private async pump(): Promise<void> {
@@ -96,20 +152,8 @@ export class Voice {
         this.onMood(item.mood);
         continue;
       }
-      const { line, audio } = item;
-      // Waiting for the audio: show "Thinking" so she does not look stuck.
-      if (audio) this.bubble.voiceLoading(true);
-      const wav = audio ? await withTimeout(audio, AUDIO_TIMEOUT_MS) : null;
-      this.bubble.voiceLoading(false);
+      await this.playLine(item.line, item.download, generation);
       if (generation !== this.generation) return; // cleared meanwhile
-      const durationMs = wav ? wavDurationMs(wav) : null;
-      if (!wav || !durationMs || !this.active) {
-        this.bubble.say(line); // silent subtitle at reading pace
-        continue;
-      }
-      this.bubble.say(line, durationMs);
-      await this.play(wav, durationMs);
-      if (generation !== this.generation) return;
     }
     this.running = false;
     const callbacks = this.idleCallbacks;
@@ -117,57 +161,53 @@ export class Voice {
     callbacks.forEach((fn) => fn());
   }
 
-  private play(wav: ArrayBuffer, durationMs: number): Promise<void> {
-    const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
-    return new Promise<void>((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        window.clearTimeout(guard);
-        URL.revokeObjectURL(url);
-        resolve();
-      };
-      // Never hang the queue if the audio element misbehaves.
-      const guard = window.setTimeout(finish, durationMs + 3000);
-      this.model
-        .speak(url, {
-          volume: this.settings.volume,
-          resetExpression: false, // keep the mood's expression
-          onFinish: finish,
-          onError: (e) => {
-            console.warn("[voice] playback failed", e);
-            finish();
-          },
-        })
-        .then((playing) => {
-          if (!playing) finish();
-        })
-        .catch(finish);
-    });
-  }
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return Promise.race([promise, new Promise<null>((r) => window.setTimeout(() => r(null), ms))]);
-}
-
-/** Duration of a PCM WAV from its header (`fmt ` byte rate + `data` size), or null. */
-export function wavDurationMs(buf: ArrayBuffer): number | null {
-  const view = new DataView(buf);
-  if (buf.byteLength < 12 || view.getUint32(0, false) !== 0x52494646 /* RIFF */) return null;
-  let byteRate = 0;
-  let offset = 12;
-  while (offset + 8 <= buf.byteLength) {
-    const id = view.getUint32(offset, false);
-    let size = view.getUint32(offset + 4, true);
-    if (id === 0x666d7420 /* "fmt " */) byteRate = view.getUint32(offset + 16, true);
-    if (id === 0x64617461 /* "data" */) {
-      // Streamed WAVs may leave the size unset (0 / 0xFFFFFFFF): use what is there.
-      if (size === 0 || offset + 8 + size > buf.byteLength) size = buf.byteLength - offset - 8;
-      return byteRate > 0 ? (size / byteRate) * 1000 : null;
+  private async playLine(line: Say, dl: Download | null, generation: number): Promise<void> {
+    if (dl && !dl.hasAudio && !dl.finished) {
+      // Waiting for the first audio: show "Thinking" so she does not look stuck.
+      this.bubble.voiceLoading(true);
+      const deadline = performance.now() + FIRST_AUDIO_TIMEOUT_MS;
+      while (!dl.hasAudio && !dl.finished && performance.now() < deadline) {
+        await Promise.race([dl.changed(), sleep(deadline - performance.now())]);
+        if (generation !== this.generation) break;
+      }
+      this.bubble.voiceLoading(false);
     }
-    offset += 8 + size + (size & 1);
+    if (generation !== this.generation) return;
+    if (!dl || !dl.hasAudio || !this.active) {
+      this.bubble.say(line); // silent subtitle at reading pace
+      return;
+    }
+
+    const jpChars = Math.max((line.jp ?? "").length, 1);
+    const pcm = this.player.begin(this.settings.volume);
+    const started = performance.now();
+    pcm.onStart = (delayMs) => {
+      window.setTimeout(() => {
+        if (generation === this.generation) this.bubble.say(line, jpChars * this.msPerChar);
+      }, delayMs);
+    };
+    let fed = 0;
+    const feed = () => {
+      while (fed < dl.chunks.length) pcm.push(dl.chunks[fed++]);
+    };
+    feed();
+    while (!dl.finished) {
+      await dl.changed();
+      if (generation !== this.generation) {
+        pcm.stop();
+        return;
+      }
+      feed();
+    }
+    feed();
+    pcm.end();
+    await pcm.done;
+    // Learn her pace from this line for the next subtitle (smoothed).
+    const ms = performance.now() - started;
+    if (generation === this.generation && ms > 500) this.msPerChar += (ms / jpChars - this.msPerChar) * 0.3;
   }
-  return null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => window.setTimeout(r, Math.max(0, ms)));
 }

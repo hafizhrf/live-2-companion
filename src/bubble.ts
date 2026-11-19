@@ -86,7 +86,9 @@ export class Bubble {
     const css = document.documentElement.style;
     css.setProperty("--ui", ui.toFixed(3));
     css.setProperty("--anchor-bottom", `${Math.max(window.innerHeight - anchor.y + 6, 0)}px`);
-    css.setProperty("--anchor-x", `${Math.min(Math.max(anchor.x, visLeft + 60), visRight - 60)}px`);
+    this.visible = { left: visLeft, right: visRight, x: anchor.x };
+    css.setProperty("--pill-max", `${Math.max(visRight - visLeft, 80)}px`);
+    this.positionPill();
     css.setProperty("--bubble-left", `${left}px`);
     css.setProperty("--bubble-w", `${w}px`);
     css.setProperty("--tail-x", `${tailX}px`);
@@ -101,9 +103,9 @@ export class Bubble {
     if (!this.showing && this.anchor) this.place(this.anchor);
     this.queue.push({ text: en, voicedMs });
     if (!this.showing) this.next();
-    // The voice paces the lines: its next line follows the previous audio without a reading pause.
-    else if (voicedMs !== undefined && this.currentVoiced && this.queue.length === 1 &&
-      performance.now() >= this.revealEnd) this.next();
+    // The voice paces the lines: its next line replaces the previous one as soon as the previous
+    // audio has ended (which is when the voice hands it over), without a reading pause.
+    else if (voicedMs !== undefined && this.currentVoiced && this.queue.length === 1) this.next();
   }
 
   /**
@@ -135,9 +137,23 @@ export class Bubble {
   private brainLabel: string | null = null;
   private voiceBusy = false;
 
+  /** Visible horizontal range of the screen in window px, and the head's x (set by place()). */
+  private visible = { left: 0, right: window.innerWidth, x: window.innerWidth / 2 };
+
+  /** Center the pill over her head, but keep all of it on the visible part of the screen. */
+  private positionPill(): void {
+    const { left, right, x } = this.visible;
+    const w = this.pill.offsetWidth;
+    const pillLeft = Math.min(Math.max(x - w / 2, left), Math.max(right - w, left));
+    document.documentElement.style.setProperty("--pill-left", `${pillLeft}px`);
+  }
+
   private updatePill(): void {
     const label = this.brainLabel ?? (this.voiceBusy ? "Thinking" : null);
-    if (label) this.pillText.textContent = label;
+    if (label) {
+      this.pillText.textContent = label;
+      this.positionPill();
+    }
     this.pill.classList.toggle("show", label !== null);
   }
 

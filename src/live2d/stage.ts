@@ -192,6 +192,11 @@ export class Stage {
     }
   }
 
+  /** Lip-sync: a per-frame mouth openness 0..1 (the voice's loudness). */
+  setMouthSource(source: () => number): void {
+    this.rig.mouthSource = source;
+  }
+
   /** Relax back to a neutral face. */
   clearMood(): void {
     window.clearTimeout(this.moodTimer);

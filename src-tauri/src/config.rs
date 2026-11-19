@@ -60,6 +60,9 @@ pub enum BrainMode {
 pub enum PermissionProfile {
     /// `--restricted`: read-only file tools, web, a few read-only shell commands.
     Safe,
+    /// A real assistant: runs commands, opens apps/terminals, creates and edits files; deleting
+    /// and dangerous system commands are denied (see `brain::ASSISTANT_DENIED`).
+    Assistant,
     /// Whatever the user's own Claude Code settings allow.
     Inherit,
     /// `--dangerously-skip-permissions`. Explicit opt-in only.
@@ -116,6 +119,8 @@ pub struct GamingCfg {
     pub restore_ticks: u32,
     /// Executable names (case-insensitive), e.g. "valorant.exe".
     pub game_exes: Vec<String>,
+    /// Fullscreen overlays that are not games (screenshot/recording tools, Task View, Start…).
+    pub ignore_exes: Vec<String>,
 }
 
 impl Default for GamingCfg {
@@ -127,6 +132,15 @@ impl Default for GamingCfg {
             trigger_ticks: 2,
             restore_ticks: 3,
             game_exes: Vec::new(),
+            ignore_exes: [
+                "snippingtool.exe", "screenclippinghost.exe", "screensketch.exe", "explorer.exe",
+                "shellexperiencehost.exe", "startmenuexperiencehost.exe", "searchhost.exe",
+                "searchapp.exe", "textinputhost.exe", "lockapp.exe", "gamebar.exe",
+                "gamebarftserver.exe", "sharex.exe", "greenshot.exe", "lightshot.exe",
+                "live2companion.exe",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 }
@@ -176,6 +190,9 @@ pub struct TtsCfg {
     pub ref_text: String,
     pub ref_lang: String,
     pub text_lang: String,
+    /// GPT-SoVITS streaming: 0 = off (whole sentence), 1 = per sentence, 2 = medium (~0.5 s to
+    /// first audio on an RTX 5050), 3 = fastest (~0.35 s, lower quality).
+    pub streaming_mode: u8,
     /// Extra `/tts` parameters, e.g. { "speed_factor": 1.0, "top_k": 15 }.
     pub params: BTreeMap<String, serde_json::Value>,
     /// How long the first start (model load) may take.
@@ -196,6 +213,7 @@ impl Default for TtsCfg {
             ref_text: String::new(),
             ref_lang: "ja".into(),
             text_lang: "ja".into(),
+            streaming_mode: 2,
             params: BTreeMap::new(),
             startup_timeout_secs: 120,
             volume: 0.8,

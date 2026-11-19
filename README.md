@@ -90,7 +90,9 @@ or Quit, which frees all of its VRAM (~2 GB). Without it she shows silent subtit
 
 The server log is written to `tts.log` in the app cache dir
 (`%LOCALAPPDATA%\dev.live2companion.app	ts.log`). Extra `/tts` parameters such as
-`speed_factor` or `top_k` go in `tts.params`.
+`speed_factor` or `top_k` go in `tts.params`. `tts.streamingMode` trades quality for speed:
+`2` (default, ~0.5 s to first audio on an RTX 5050), `3` (~0.35 s, lower quality), `0` (whole
+sentence, ~2 s).
 
 ## Windows: keeping Live2D on the Intel iGPU
 1. The default `webviewArgs` already pass `--force_low_power_gpu`, and the WebGL context requests
@@ -109,7 +111,8 @@ src/                frontend
   main.ts             widget boot: stage, click-through, brain events → moods + bubble
   bubble.ts           speech bubble + status pill (animations, "Details ›")
   brain.ts            typed IPC/events for the Claude brain
-  voice.ts            TTS queue: synthesize JP lines, play in order with lip-sync, pace the bubble
+  voice.ts            TTS queue: stream JP lines, play in order, moods per line, pace the bubble
+  audio.ts            gapless WebAudio playback of streamed PCM + loudness for lip-sync
   palette/            ask palette (Cmd+P-like)
   detail/             conversation window (markdown)
   live2d/stage.ts     model load / fit / moods / eye tracking

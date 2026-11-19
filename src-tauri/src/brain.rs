@@ -32,6 +32,42 @@ const SAFE_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "
 #[cfg(windows)]
 const SAFE_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Bash", "PowerShell"];
 
+/// Assistant profile: everything is allowed except what [`ASSISTANT_DENIED`] lists.
+const ASSISTANT_ALLOWED: &[&str] = &[
+    "Read", "Glob", "Grep", "WebSearch", "WebFetch", "Edit", "Write", "Bash", "PowerShell",
+];
+
+/// Assistant profile: deleting files and dangerous system changes. Deny rules win over allow
+/// rules and Claude Code checks each part of a compound command (`a && b`, pipes) against them.
+/// A guardrail against mistakes, not a sandbox: the persona also tells her never to do these.
+pub const ASSISTANT_DENIED: &[&str] = &[
+    // Deleting / wiping files.
+    "Bash(rm:*)", "Bash(rmdir:*)", "Bash(del:*)", "Bash(erase:*)", "Bash(rd:*)", "Bash(unlink:*)",
+    "Bash(shred:*)", "Bash(srm:*)", "Bash(trash:*)", "Bash(git clean:*)", "Bash(git reset --hard:*)",
+    "Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(cipher:*)",
+    "PowerShell(Remove-Item:*)", "PowerShell(rm:*)", "PowerShell(del:*)", "PowerShell(erase:*)",
+    "PowerShell(rd:*)", "PowerShell(rmdir:*)", "PowerShell(ri:*)", "PowerShell(Clear-Content:*)",
+    "PowerShell(clc:*)", "PowerShell(Clear-Item:*)", "PowerShell(cli:*)", "PowerShell(Clear-RecycleBin:*)",
+    "PowerShell(Remove-ItemProperty:*)", "PowerShell(rp:*)", "PowerShell(cmd /c del:*)",
+    "PowerShell(cmd /c rd:*)", "PowerShell(cmd /c rmdir:*)", "PowerShell(cmd.exe /c del:*)",
+    "PowerShell(git clean:*)", "PowerShell(git reset --hard:*)", "PowerShell(git push --force:*)",
+    "PowerShell(git push -f:*)",
+    // Disks, boot, power, system security.
+    "Bash(dd:*)", "Bash(mkfs:*)", "Bash(format:*)", "Bash(diskpart:*)", "Bash(fdisk:*)",
+    "Bash(diskutil:*)", "Bash(bcdedit:*)", "Bash(shutdown:*)", "Bash(reboot:*)", "Bash(poweroff:*)",
+    "Bash(halt:*)", "Bash(sudo:*)", "Bash(su:*)", "Bash(chmod:*)", "Bash(chown:*)", "Bash(takeown:*)",
+    "Bash(icacls:*)", "Bash(reg delete:*)", "Bash(reg add:*)", "Bash(vssadmin:*)", "Bash(net user:*)",
+    "Bash(sc delete:*)", "Bash(csrutil:*)",
+    "PowerShell(Format-Volume:*)", "PowerShell(Clear-Disk:*)", "PowerShell(Initialize-Disk:*)",
+    "PowerShell(Remove-Partition:*)", "PowerShell(diskpart:*)", "PowerShell(format:*)",
+    "PowerShell(bcdedit:*)", "PowerShell(Stop-Computer:*)", "PowerShell(Restart-Computer:*)",
+    "PowerShell(shutdown:*)", "PowerShell(Set-ExecutionPolicy:*)", "PowerShell(Remove-LocalUser:*)",
+    "PowerShell(Remove-AppxPackage:*)", "PowerShell(Uninstall-Package:*)", "PowerShell(Remove-Service:*)",
+    "PowerShell(Disable-ComputerRestore:*)", "PowerShell(vssadmin:*)", "PowerShell(reg delete:*)",
+    "PowerShell(reg add:*)", "PowerShell(takeown:*)", "PowerShell(icacls:*)", "PowerShell(Set-Acl:*)",
+    "PowerShell(net user:*)", "PowerShell(sc.exe delete:*)", "PowerShell(cipher:*)",
+];
+
 /// Pre-approved in the Safe profile. Anything else would prompt → denied (`--permission-prompts none`).
 const SAFE_ALLOWED: &[&str] = &[
     "Read", "Glob", "Grep", "WebSearch", "WebFetch",
@@ -661,6 +697,10 @@ fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> 
             args.extend(["--restricted".into(), "--tools".into(), SAFE_TOOLS.join(",")]);
             allowed.extend_from_slice(SAFE_ALLOWED);
         }
+        PermissionProfile::Assistant => {
+            allowed.extend_from_slice(ASSISTANT_ALLOWED);
+            args.extend(["--disallowedTools".into(), ASSISTANT_DENIED.join(",")]);
+        }
         PermissionProfile::Inherit => {}
         PermissionProfile::Full => args.push("--dangerously-skip-permissions".into()),
     }
@@ -828,6 +868,18 @@ mod tests {
         assert!(!args.contains(&"--restricted".to_string()));
         assert!(args.join(" ").contains("--model opus"));
         assert!(!args.contains(&"--effort".to_string()));
+    }
+
+    #[test]
+    fn assistant_allows_shell_but_denies_deleting() {
+        let cfg = BrainCfg { permissions: PermissionProfile::Assistant, ..Default::default() };
+        let args = build_args(&cfg, Path::new("/p.md"), Path::new("/m.json"));
+        let at = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
+        assert!(at("--allowedTools").contains("PowerShell") && at("--allowedTools").contains("Write"));
+        let denied = at("--disallowedTools");
+        assert!(denied.contains("PowerShell(Remove-Item:*)") && denied.contains("Bash(rm:*)"));
+        assert!(!args.contains(&"--restricted".to_string()));
+        assert!(!args.contains(&"--dangerously-skip-permissions".to_string()));
     }
 
     #[test]
