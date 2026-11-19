@@ -34,6 +34,12 @@ pub struct Parser {
     in_detail: bool,
     pending_en: Option<String>,
     plain_lines: usize,
+    /// Anything emitted yet (a fence before that wraps the whole reply, not code).
+    started: bool,
+    /// Inside a ``` fence that wraps the whole reply (the model copied the persona's example).
+    wrapped: bool,
+    /// Inside a real code fence within the detail section.
+    inner_fence: bool,
 }
 
 impl Parser {
@@ -79,14 +85,35 @@ impl Parser {
     }
 
     fn line(&mut self, raw: &str, out: &mut Vec<Piece>) {
+        let line = raw.trim();
+        let fence = line.starts_with("```");
         if self.in_detail {
+            if self.wrapped && fence {
+                if self.inner_fence {
+                    self.inner_fence = false;
+                } else if line == "```" {
+                    self.wrapped = false; // closes the wrapper: not part of the detail
+                    return;
+                } else {
+                    self.inner_fence = true;
+                }
+            }
             out.push(Piece::Detail { line: format!("{raw}\n") });
             return;
         }
-        let line = raw.trim();
         if line.is_empty() {
             return;
         }
+        // The model copied the persona's example and fenced the whole reply: drop the wrapper.
+        if fence && !self.started && !self.wrapped {
+            self.wrapped = true;
+            return;
+        }
+        if fence && self.wrapped && line == "```" {
+            self.wrapped = false;
+            return;
+        }
+        self.started = true;
         if let Some(rest) = strip_tag(line, "@detail") {
             self.flush_en(out);
             self.in_detail = true;
@@ -199,6 +226,43 @@ mod tests {
         let out = run(&["@MOOD Happy\n@details nope\n"]);
         assert_eq!(out[0], Piece::Mood { mood: "happy".into() });
         assert_eq!(out[1], say("@details nope", None));
+    }
+
+    #[test]
+    fn fence_wrapping_the_whole_reply_is_ignored() {
+        let out = run(&["```
+@mood happy
+EN: Hi!
+JP: やあ！
+@detail
+- one
+```rs
+let x;
+```
+```
+"]);
+        assert_eq!(
+            out,
+            vec![
+                Piece::Mood { mood: "happy".into() },
+                say("Hi!", Some("やあ！")),
+                Piece::Detail { line: "- one
+".into() },
+                Piece::Detail { line: "```rs
+".into() },
+                Piece::Detail { line: "let x;
+".into() },
+                Piece::Detail { line: "```
+".into() },
+            ]
+        );
+        let out = run(&["```text
+@mood happy
+EN: Hi!
+JP: やあ！
+```
+"]);
+        assert_eq!(out, vec![Piece::Mood { mood: "happy".into() }, say("Hi!", Some("やあ！"))]);
     }
 
     #[test]

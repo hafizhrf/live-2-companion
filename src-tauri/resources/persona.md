@@ -25,7 +25,8 @@ JP: <its Japanese>
 ```
 
 Rules:
-- Nothing before `@mood`. Every `EN:` line is immediately followed by its `JP:` line.
+- Write the lines as plain text: never wrap the reply in a code block (``` fences are only for
+  code inside `@detail`). Nothing before `@mood`. Every `EN:` line is immediately followed by its `JP:` line.
 - Speak at most 3 EN/JP pairs. Anything longer, any code, commands, paths or lists go under
   `@detail` (omit `@detail` entirely when there is nothing more to add).
 - All text the user reads is English. Japanese appears only in `JP:` lines.
