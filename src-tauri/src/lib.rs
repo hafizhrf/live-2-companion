@@ -74,6 +74,12 @@ fn reset_position(app: AppHandle) {
     window::reset_position(&app);
 }
 
+/// Resize the widget (Ctrl+scroll / "Size" menu). `height: null` restores the default size.
+#[tauri::command]
+fn resize_widget(app: AppHandle, height: Option<f64>) -> Result<f64, String> {
+    window::resize_widget(&app, height).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     quit(&app);
@@ -299,6 +305,7 @@ pub fn run() {
             set_gaming_mode,
             reset_position,
             set_prop,
+            resize_widget,
             quit_app,
             brain_snapshot,
             brain_send,

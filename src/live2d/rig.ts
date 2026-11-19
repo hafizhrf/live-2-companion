@@ -197,9 +197,46 @@ export class Rig {
     }
 
     const { values } = this.raw.parameters;
+    this.applyAttention(values, dt);
     for (const [i, value] of this.forced) values[i] = value;
   }
+
+  // ---------------------------------------------------------------- attention (look at the user)
+
+  private attentionTarget = 0;
+  private attention = 0;
+
+  /**
+   * While talking she looks at the user even if a mood motion turns her head/eyes away:
+   * eyeballs go to center, head/body turns are damped (tilt is kept, so gestures still read).
+   */
+  setAttention(on: boolean): void {
+    this.attentionTarget = on ? 1 : 0;
+  }
+
+  private applyAttention(values: Float32Array, dt: number): void {
+    this.attention += (this.attentionTarget - this.attention) * (1 - Math.exp(-dt / ATTENTION_TAU_S));
+    const w = this.attention;
+    if (w < 0.001) return;
+    for (const [id, keep] of ATTENTION_DAMP) {
+      const i = this.paramIndex.get(id);
+      if (i === undefined) continue;
+      const d = this.raw.parameters.defaultValues[i];
+      values[i] = d + (values[i] - d) * (1 - w * (1 - keep));
+    }
+  }
 }
+
+/** Seconds for the gaze to settle ~63% of the way onto / off the user. */
+const ATTENTION_TAU_S = 0.18;
+/** Parameter → fraction of its motion that remains while fully attentive. */
+const ATTENTION_DAMP: [string, number][] = [
+  ["ParamEyeBallX", 0],
+  ["ParamEyeBallY", 0],
+  ["ParamAngleX", 0.3],
+  ["ParamAngleY", 0.3],
+  ["ParamBodyAngleX", 0.3],
+];
 
 function emptyBox(): Box {
   return { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };

@@ -22,6 +22,8 @@ export const ipc = {
   setGamingMode: (on: boolean) => invoke<void>("set_gaming_mode", { on }),
   resetPosition: () => invoke<void>("reset_position"),
   setProp: (name: string, shown: boolean) => invoke<void>("set_prop", { name, shown }),
+  /** Resize the widget to `height` logical px (`null` = default); returns the applied height. */
+  resize: (height: number | null) => invoke<number>("resize_widget", { height }),
   quit: () => invoke<void>("quit_app"),
   onCursor: (cb: (pos: CursorPos) => void): Promise<UnlistenFn> =>
     listen<CursorPos>("cursor", (e) => cb(e.payload)),

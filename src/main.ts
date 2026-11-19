@@ -5,6 +5,7 @@ import { Stage } from "./live2d/stage";
 import { AlphaHitTester } from "./live2d/hittest";
 import { MOOD_NAMES, PROPS, PROP_NAMES, isMood } from "./live2d/moods";
 import { attachDragAndClick } from "./interaction/drag";
+import { attachWheelResize, resetSize, resizeBy } from "./interaction/resize";
 import { brain, type BrainStatus } from "./brain";
 import { Bubble } from "./bubble";
 
@@ -48,6 +49,14 @@ async function buildContextMenu(stage: Stage, settings: WidgetSettings): Promise
       await MenuItem.new({ text: "Conversation", action: () => void brain.openDetail() }),
       await MenuItem.new({ text: "Gaming Mode / Hide", action: () => void ipc.setGamingMode(true) }),
       moods,
+      await Submenu.new({
+        text: "Size (Ctrl+Scroll)",
+        items: [
+          await MenuItem.new({ text: "Bigger", action: () => resizeBy(2) }),
+          await MenuItem.new({ text: "Smaller", action: () => resizeBy(-2) }),
+          await MenuItem.new({ text: "Default size", action: resetSize }),
+        ],
+      }),
       ...(await buildPropItems(stage, settings)),
       await MenuItem.new({ text: "Reset position", action: () => void ipc.resetPosition() }),
       await PredefinedMenuItem.new({ item: "Separator" }),
@@ -57,7 +66,7 @@ async function buildContextMenu(stage: Stage, settings: WidgetSettings): Promise
 }
 
 /** Brain → widget: moods drive expressions/motions, spoken lines become subtitles. */
-async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<void> {
+async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<Bubble> {
   const bubble = new Bubble(
     document.getElementById("bubble") as HTMLElement,
     document.getElementById("pill") as HTMLElement,
@@ -94,6 +103,7 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<void> {
   const snapshot = await brain.snapshot();
   bubble.status(snapshot.status);
   lastState = snapshot.status.state;
+  return bubble;
 }
 
 async function boot(): Promise<void> {
@@ -123,9 +133,13 @@ async function boot(): Promise<void> {
     }
   });
 
+  // Eyes follow the cursor, except while she talks: then she looks at the user.
+  let talking = false;
+  let cursor: { x: number; y: number } | null = null;
   await ipc.onCursor(({ x, y }) => {
     tester.request(x, y);
-    stage.lookAt(x, y);
+    cursor = { x, y };
+    if (!talking) stage.lookAt(x, y);
   });
 
   // Click her: a little reaction + open/close the ask palette.
@@ -134,7 +148,14 @@ async function boot(): Promise<void> {
     void brain.togglePalette();
   });
 
-  await wireBrain(stage, tester);
+  attachWheelResize(canvas);
+
+  const bubble = await wireBrain(stage, tester);
+  bubble.onShowChange = (shown) => {
+    talking = shown;
+    stage.setLookAtViewer(shown);
+    if (!shown && cursor) stage.lookAt(cursor.x, cursor.y);
+  };
 
   const menu = await buildContextMenu(stage, settings);
   window.addEventListener("contextmenu", (e) => {

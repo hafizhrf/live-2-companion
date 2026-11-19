@@ -158,6 +158,15 @@ export class Stage {
     this.model.internalModel.focusController.focus(fx, fy);
   }
 
+  /**
+   * Look straight out of the screen at the user (while talking to them), even when a mood
+   * motion turns her head/eyes away. `false` returns control to the cursor and motions.
+   */
+  setLookAtViewer(on: boolean): void {
+    if (on) this.model.internalModel.focusController.focus(0, 0);
+    this.rig.setAttention(on);
+  }
+
   setProp(name: PropName, shown: boolean): void {
     this.rig.setProp(PROPS[name], shown);
   }

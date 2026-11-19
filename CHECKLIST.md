@@ -41,6 +41,8 @@ Interaction:
 - [x] Gaze is measured from her **eyes** (found automatically from the eye meshes) and scales with distance. Before, the library measured from the canvas center near her waist, so pointing at her body made her look up. Head turn checked: `ParamAngleX` −22 → −30 for a far-left cursor.
 - [ ] 🔍 Gaze tracking feels natural (`LOOK_RADIUS` in [stage.ts](src/live2d/stage.ts))
 - [x] Right-click menu: Ask / Conversation / Gaming Mode / Preview mood / Show pillow / Reset position / Quit
+- [x] Resize the widget: Ctrl+scroll over her or right-click → Size. Her feet stay put, the size is saved (confirmed by user on Windows)
+- [x] While the speech bubble is up she looks at the user: cursor ignored, eyeballs centered and head turns damped even during mood motions (confirmed by user)
 - [ ] 🔍 Mood map checked by eye: right-click → Preview mood → each of the 11 moods looks right ([moods.ts](src/live2d/moods.ts))
 
 Model rig fixes ([rig.ts](src/live2d/rig.ts)):
@@ -100,6 +102,9 @@ Eyes ([screen.rs](src-tauri/src/screen.rs), [mcp.rs](src-tauri/src/mcp.rs)):
 UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](src/detail/main.ts)):
 - [x] **Ask palette**: light, at the top center like Cmd+P, opened with `CmdOrCtrl+Shift+Space` or a click on Huohuo. `Enter` sends and closes; `Esc` or a blur closes. On macOS it is a non-activating NSPanel and gets keyboard focus straight from the hotkey (verified).
 - [x] **Speech bubble** anchored above her head with a tail. It pops in with a spring, reveals words one by one, glides between lines, and the status pill floats above it (verified with a frame sequence).
+- [x] Bubble size follows the resolution of the display she is on (1080 px tall = 1×)
+- [x] Fix: the word reveal no longer freezes mid-line when the answer finishes while the last line is still appearing
+- [x] Fix: a reply wrapped in a ``` fence (copied from the persona example) is still parsed as protocol instead of all going to detail
 - [ ] 🔍 Bubble "Details ›" (clickable) → conversation window
 - [ ] 🔍 Conversation window (light): history, tool activity, markdown details, laptop access, new conversation
 - [ ] 🪟 Palette and conversation window on Windows (regular windows there)

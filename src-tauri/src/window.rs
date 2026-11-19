@@ -88,6 +88,42 @@ pub fn reset_position(app: &AppHandle) {
     }
 }
 
+/// Default widget size (logical px); the aspect ratio is kept when resizing.
+const BASE_WIDTH: f64 = 380.0;
+const BASE_HEIGHT: f64 = 600.0;
+const MIN_HEIGHT: f64 = 240.0;
+
+/// Resize the widget to `height` logical px (width follows the default aspect ratio), keeping
+/// her feet where they are: the bottom-center of the window stays put. `None` = default size.
+/// Returns the applied height.
+pub fn resize_widget(app: &AppHandle, height: Option<f64>) -> tauri::Result<f64> {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return Ok(app.state::<ConfigState>().snapshot().window.height);
+    };
+    let scale = window.scale_factor()?;
+    let pos = window.outer_position()?.to_logical::<f64>(scale);
+    let size = window.inner_size()?.to_logical::<f64>(scale);
+    let max_height = window
+        .current_monitor()?
+        .map(|m| m.work_area().size.height as f64 / m.scale_factor())
+        .unwrap_or(2000.0)
+        .max(MIN_HEIGHT);
+    let height = height.unwrap_or(BASE_HEIGHT).clamp(MIN_HEIGHT, max_height).round();
+    let width = (height * BASE_WIDTH / BASE_HEIGHT).round();
+
+    let x = pos.x + (size.width - width) / 2.0;
+    let y = pos.y + size.height - height;
+    window.set_size(tauri::LogicalSize::new(width, height))?;
+    window.set_position(tauri::LogicalPosition::new(x, y))?;
+    app.state::<ConfigState>().update(|c| {
+        c.window.width = width;
+        c.window.height = height;
+        c.window.x = Some(x);
+        c.window.y = Some(y);
+    });
+    Ok(height)
+}
+
 // ---------------------------------------------------------------- palette + detail windows
 //
 // - palette: a light, Spotlight/Cmd+P-like input bar at the top-center of the screen. Huohuo

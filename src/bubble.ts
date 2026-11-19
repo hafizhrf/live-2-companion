@@ -25,8 +25,15 @@ export interface Anchor {
 export class Bubble {
   private queue: string[] = [];
   private timers: number[] = [];
+  /** Moves on to the next line (or hides); kept apart so re-scheduling never stops a reveal. */
+  private advanceTimer: number | undefined;
+  /** When the current line's last word appears (performance.now() ms). */
+  private revealEnd = 0;
   private showing = false;
   private moreWanted = false;
+  private anchor: Anchor | null = null;
+  /** Called when the bubble appears (true) or goes away (false). */
+  onShowChange: (shown: boolean) => void = () => {};
   private readonly clip: HTMLElement;
   private readonly text: HTMLElement;
 
@@ -48,9 +55,13 @@ export class Bubble {
 
   /** Position everything relative to the top of her head (window CSS px). */
   place(anchor: Anchor): void {
-    const w = Math.min(340, window.innerWidth - 24);
+    this.anchor = anchor;
+    // Follow the resolution of the display she is on (1080 px tall = 1), not her own size.
+    const ui = Math.min(Math.max(window.screen.height / 1080, 0.85), 2);
+    const w = Math.min(340 * ui, window.innerWidth - 24);
     const left = Math.min(Math.max(anchor.x - w / 2, 12), window.innerWidth - 12 - w);
     const css = document.documentElement.style;
+    css.setProperty("--ui", ui.toFixed(3));
     css.setProperty("--anchor-bottom", `${Math.max(window.innerHeight - anchor.y + 6, 0)}px`);
     css.setProperty("--anchor-x", `${anchor.x}px`);
     css.setProperty("--bubble-left", `${left}px`);
@@ -63,6 +74,8 @@ export class Bubble {
   say(line: Say): void {
     const en = line.en.trim();
     if (!en) return;
+    // She may have been dragged to another monitor since the last line.
+    if (!this.showing && this.anchor) this.place(this.anchor);
     this.queue.push(en);
     if (!this.showing) this.next();
   }
@@ -75,7 +88,10 @@ export class Bubble {
     this.moreWanted = true;
     if (fallback && !this.showing && this.queue.length === 0) this.queue.push(fallback);
     if (!this.showing) this.next();
-    else if (this.queue.length === 0) this.markMore();
+    else if (this.queue.length === 0) {
+      // The answer finished while the last line is still appearing: let it finish first.
+      this.later(() => this.markMore(), Math.max(0, this.revealEnd - performance.now()));
+    }
   }
 
   status(status: BrainStatus): void {
@@ -99,6 +115,12 @@ export class Bubble {
   private cancelTimers(): void {
     this.timers.forEach((t) => window.clearTimeout(t));
     this.timers = [];
+    window.clearTimeout(this.advanceTimer);
+  }
+
+  private advanceIn(ms: number): void {
+    window.clearTimeout(this.advanceTimer);
+    this.advanceTimer = window.setTimeout(() => this.next(), ms);
   }
 
   private next(): void {
@@ -151,6 +173,7 @@ export class Bubble {
     if (!wasShowing) {
       this.showing = true;
       this.bubble.classList.add("show");
+      this.onShowChange(true);
     }
 
     // Reveal word by word at a speaking pace.
@@ -160,24 +183,24 @@ export class Bubble {
       t += WORD_GAP_MS + word.textContent!.length * WORD_MS;
     });
 
+    this.revealEnd = performance.now() + t;
     const isLast = this.queue.length === 0;
     if (isLast && this.moreWanted) this.later(() => this.markMore(), t);
-    const hold = isLast && this.moreWanted
-      ? MORE_HOLD_MS
-      : Math.min(HOLD_MAX_MS, Math.max(HOLD_MIN_MS, line.length * HOLD_PER_CHAR_MS));
-    this.later(() => this.next(), t + hold);
+    this.advanceIn(t + Math.min(HOLD_MAX_MS, Math.max(HOLD_MIN_MS, line.length * HOLD_PER_CHAR_MS)));
     this.liftPill();
   }
 
+  /** Show "Details ›" and keep the bubble up a while longer (without stopping the reveal). */
   private markMore(): void {
+    if (!this.showing || this.queue.length > 0) return; // more lines came: the last one gets it
     this.bubble.classList.add("has-more");
     this.moreWanted = false;
-    this.cancelTimers();
-    this.later(() => this.next(), MORE_HOLD_MS);
+    this.advanceIn(MORE_HOLD_MS);
   }
 
   private hide(): void {
     this.cancelTimers();
+    if (this.showing) this.onShowChange(false);
     this.showing = false;
     this.bubble.classList.remove("show", "has-more");
     this.liftPill();
