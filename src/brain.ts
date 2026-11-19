@@ -1,0 +1,68 @@
+// Typed bridge to the Rust brain (the local `claude` CLI). Shared by the widget, palette and detail windows.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type BrainMode = "fast" | "deep";
+export type PermissionProfile = "safe" | "inherit" | "full";
+
+export interface Say {
+  en: string;
+  jp: string | null;
+}
+
+export interface Entry {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  image: string | null;
+  mood: string | null;
+  says: Say[];
+  detail: string;
+  tools: string[];
+  denied: string[];
+  done: boolean;
+  error: string | null;
+}
+
+export interface BrainStatus {
+  state: "offline" | "idle" | "thinking" | "tool";
+  label: string | null;
+  mode: BrainMode;
+  permissions: PermissionProfile;
+}
+
+export interface Snapshot {
+  entries: Entry[];
+  status: BrainStatus;
+  attachment: string | null;
+}
+
+const on = <T>(event: string) => (cb: (payload: T) => void): Promise<UnlistenFn> =>
+  listen<T>(event, (e) => cb(e.payload));
+
+export const brain = {
+  snapshot: () => invoke<Snapshot>("brain_snapshot"),
+  send: (text: string) => invoke<void>("brain_send", { text }),
+  attachScreen: () => invoke<string>("brain_attach_screen"),
+  clearAttachment: () => invoke<void>("brain_clear_attachment"),
+  setMode: (mode: BrainMode) => invoke<void>("brain_set_mode", { mode }),
+  setPermissions: (permissions: PermissionProfile) => invoke<void>("brain_set_permissions", { permissions }),
+  newChat: () => invoke<void>("brain_new_chat"),
+  stop: () => invoke<void>("brain_stop"),
+  togglePalette: () => invoke<void>("toggle_palette"),
+  closePalette: () => invoke<void>("close_palette"),
+  openDetail: () => invoke<void>("open_detail"),
+  closeDetail: () => invoke<void>("close_detail"),
+  on: {
+    entry: on<Entry>("brain:entry"),
+    say: on<Say>("brain:say"),
+    mood: on<{ mood: string }>("brain:mood"),
+    motion: on<{ motion: string }>("brain:motion"),
+    status: on<BrainStatus>("brain:status"),
+    attachment: on<{ thumb: string | null }>("brain:attachment"),
+    reset: on<null>("brain:reset"),
+    notice: on<{ text: string }>("brain:notice"),
+  },
+};
+
+export const isBusy = (s: BrainStatus) => s.state === "thinking" || s.state === "tool";

@@ -7,6 +7,9 @@ export class AlphaHitTester {
   private pending: { x: number; y: number } | null = null;
   private current = false;
 
+  /** Extra clickable DOM areas (e.g. the speech bubble when it offers details). */
+  extraHit: (x: number, y: number) => boolean = () => false;
+
   constructor(
     private readonly app: PIXI.Application,
     private readonly onChange: (hit: boolean) => void,
@@ -31,8 +34,8 @@ export class AlphaHitTester {
     this.pending = null;
 
     const { width, height } = this.app.screen;
-    let hit = false;
-    if (x >= 0 && y >= 0 && x < width && y < height) {
+    let hit = this.extraHit(x, y);
+    if (!hit && x >= 0 && y >= 0 && x < width && y < height) {
       const renderer = this.app.renderer as PIXI.Renderer;
       const gl = renderer.gl;
       const res = renderer.resolution;

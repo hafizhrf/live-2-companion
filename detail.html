@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Huohuo — Conversation</title>
+    <link rel="stylesheet" href="/src/detail/detail.css" />
+  </head>
+  <body>
+    <header>
+      <div class="status"><span class="dot" id="dot"></span><span id="state"></span></div>
+      <button class="btn primary" id="ask" title="Ask Huohuo">Ask…</button>
+      <button class="btn" id="new" title="Start a new conversation">New</button>
+    </header>
+
+    <div class="perm" id="perm-row">
+      <label for="perm">Laptop access</label>
+      <select id="perm">
+        <option value="safe">Safe: read files, web, basic system info</option>
+        <option value="inherit">Same as my Claude Code settings</option>
+        <option value="full">Full: run anything without asking</option>
+      </select>
+    </div>
+
+    <div class="notice" id="notice" hidden>
+      <span id="notice-text"></span>
+      <span class="notice-actions" id="notice-actions"></span>
+    </div>
+
+    <main id="log">
+      <div class="empty" id="empty">
+        <p>No conversation yet.</p>
+        <p class="hint">Press <kbd id="ask-key"></kbd> to ask Huohuo something.</p>
+      </div>
+    </main>
+    <script type="module" src="/src/detail/main.ts"></script>
+  </body>
+</html>

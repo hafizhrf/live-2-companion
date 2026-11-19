@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ask Huohuo</title>
+    <link rel="stylesheet" href="/src/palette/palette.css" />
+  </head>
+  <body>
+    <div class="box" id="box">
+      <div class="row">
+        <svg class="spark" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
+        </svg>
+        <input id="input" type="text" placeholder="Ask Huohuo anything…" autocomplete="off" spellcheck="false" />
+        <button class="chip" id="look" title="Show Huohuo your screen">
+          <svg viewBox="0 0 24 24">
+            <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          Screen
+        </button>
+        <div class="seg" id="mode" title="Fast: quick chat · Deep: code and hard questions">
+          <button data-mode="fast">Fast</button>
+          <button data-mode="deep">Deep</button>
+        </div>
+      </div>
+
+      <div class="extra" id="attach" hidden>
+        <img id="thumb" alt="" />
+        <span>Screenshot attached</span>
+        <button class="link" id="unattach">Remove</button>
+      </div>
+      <div class="extra status" id="status" hidden>
+        <span class="spinner"></span>
+        <span id="status-text"></span>
+        <button class="link" id="stop">Stop</button>
+      </div>
+      <div class="extra error" id="error" hidden></div>
+
+      <div class="hints">
+        <span><kbd>↵</kbd> ask</span>
+        <span><kbd id="look-key"></kbd> screen</span>
+        <span><kbd>esc</kbd> close</span>
+        <button class="link history" id="history">Conversation ›</button>
+      </div>
+    </div>
+    <script type="module" src="/src/palette/main.ts"></script>
+  </body>
+</html>

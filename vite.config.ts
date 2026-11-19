@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 const host = process.env.TAURI_DEV_HOST;
@@ -20,5 +21,13 @@ export default defineConfig({
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     // pixi.js + the Live2D runtime are one ~650 kB chunk; it is loaded from disk, not the network.
     chunkSizeWarningLimit: 1000,
+    // Three pages: the widget, the ask palette and the conversation detail window.
+    rolldownOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        palette: fileURLToPath(new URL("./palette.html", import.meta.url)),
+        detail: fileURLToPath(new URL("./detail.html", import.meta.url)),
+      },
+    },
   },
 });

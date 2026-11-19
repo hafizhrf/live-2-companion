@@ -134,7 +134,13 @@ export class Stage {
     };
     const p = model.toGlobal(local.apply(new PIXI.Point(eye.x, eye.y)));
     this.head = { x: p.x, y: p.y };
+    // Top of her head (hat) in the rest pose, straight above the eyes: where speech bubbles point.
+    const top = model.toGlobal(local.apply(new PIXI.Point(eye.x, content.rest.y0)));
+    this.headTop = { x: top.x, y: top.y };
   }
+
+  /** Window CSS px of the top of her head — the anchor for the speech bubble's tail. */
+  headTop = { x: 0, y: 0 };
 
   /**
    * Make the eyes/head follow a point in window CSS px. The direction is measured from her eyes
