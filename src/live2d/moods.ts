@@ -28,6 +28,8 @@ export const MOODS = {
     motion: "haoqi",
     face: { ParamBrowLY: 0.6, ParamBrowRY: 0.2, ParamEyeLOpen: 1.1, ParamEyeROpen: 1.1, ParamMouthForm: 0.2 },
   },
+  // Just a blush (no gesture): being stared at, small compliments.
+  blush: { face: { ParamCheek: 1, ParamEyeLSmile: 0.3, ParamEyeRSmile: 0.3, ParamMouthForm: 0.2, Param110: -0.2 } },
   // Pillow hug; the pillow itself only shows if the Pillow prop is on.
   shy: { motion: "zhentou", face: { ParamCheek: 1, ParamEyeLSmile: 0.5, ParamEyeRSmile: 0.5, ParamMouthForm: 0.4, Param110: -0.4 } },
   // Her default timid state: worried brows, small wobbly mouth.
@@ -35,7 +37,7 @@ export const MOODS = {
   // Hides behind her talisman flag.
   scared: { motion: "qizi", face: { ...TROUBLED, ...WIDE_EYES, ParamBrowLY: 0.6, ParamBrowRY: 0.6, ParamMouthForm: -0.8 } },
   surprised: { face: { ...BROWS_UP, ParamEyeLOpen: 1.4, ParamEyeROpen: 1.4, ParamMouthForm: -0.2 } },
-  shocked: { expression: "white eyes", face: { ...BROWS_UP, ParamMouthForm: -0.5 } },
+  shocked: { expression: "white eyes", face: { ...WIDE_EYES, ...BROWS_UP, ParamMouthForm: -0.5 } },
   sad: {
     face: { ...TROUBLED, ParamBrowLY: -0.3, ParamBrowRY: -0.3, ParamEyeLOpen: 0.7, ParamEyeROpen: 0.7, ParamMouthForm: -1, Param110: -0.3 },
   },

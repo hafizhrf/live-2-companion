@@ -2,13 +2,14 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Permissions for the companion widget window",
-  "windows": ["main", "palette", "detail"],
+  "windows": ["main", "palette", "detail", "snip"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-set-ignore-cursor-events",
     "core:window:allow-set-focus",
     "core:window:allow-set-size",
-    "core:menu:default"
+    "core:menu:default",
+    "dialog:allow-open"
   ]
 }

@@ -9,10 +9,38 @@ use crate::config::{BrainMode, ConfigState};
 use crate::hibernate::{Hibernation, Mode};
 use crate::screen;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// The user counts as present if they used keyboard or mouse this recently.
 const PRESENT_WITHIN: Duration = Duration::from_secs(90);
+/// No input for this long = away; the first input after it gets a "welcome back".
+const AWAY_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// When she last greeted the user back (idle chatter waits a bit after it).
+static WELCOMED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Easter egg: notice the user coming back after being away, and let the widget greet them.
+pub fn spawn_away_watcher(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("away-watcher".into())
+        .spawn(move || {
+            let mut away = false;
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let Some(idle) = input_idle() else { continue };
+                if idle >= AWAY_AFTER {
+                    away = true;
+                } else if away && idle < Duration::from_secs(5) {
+                    away = false;
+                    if app.state::<Hibernation>().mode() == Mode::Active && !app.state::<Brain>().activity().0 {
+                        *WELCOMED.lock().unwrap() = Some(Instant::now());
+                        let _ = app.emit_to(crate::window::MAIN, "easter:welcome-back", ());
+                    }
+                }
+            }
+        })
+        .expect("spawn away watcher");
+}
 
 pub fn spawn(app: AppHandle) {
     std::thread::Builder::new()
@@ -40,7 +68,8 @@ pub fn spawn(app: AppHandle) {
                     .flatten()
                     .min()
                     .unwrap_or_default();
-                if quiet_for < wait || !user_present() {
+                let just_welcomed = WELCOMED.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+                if quiet_for < wait || !user_present() || just_welcomed {
                     continue;
                 }
                 if let Err(e) = app.state::<Brain>().remark(&app, prompt()) {
@@ -98,22 +127,24 @@ fn local_time() -> String {
     }
 }
 
-/// Keyboard/mouse used recently (Windows). Elsewhere: assume present.
+/// Keyboard/mouse used recently. Unknown (not Windows): assume present.
 fn user_present() -> bool {
+    input_idle().is_none_or(|idle| idle < PRESENT_WITHIN)
+}
+
+/// Time since the last keyboard/mouse input anywhere (Windows), or None if unknown.
+fn input_idle() -> Option<Duration> {
     #[cfg(windows)]
     {
         use windows::Win32::System::SystemInformation::GetTickCount;
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
         let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
         if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
-            return true;
+            return None;
         }
         let idle_ms = unsafe { GetTickCount() }.wrapping_sub(info.dwTime);
-        Duration::from_millis(idle_ms as u64) < PRESENT_WITHIN
+        Some(Duration::from_millis(idle_ms as u64))
     }
     #[cfg(not(windows))]
-    {
-        let _ = PRESENT_WITHIN;
-        true
-    }
+    None
 }

@@ -1,0 +1,80 @@
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  cursor: crosshair;
+  user-select: none;
+  font: 13px/1.4 system-ui, "Segoe UI", sans-serif;
+}
+
+#frame {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Dim everything; the selection cuts a clear window out of it with a huge shadow. */
+#shade {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 14, 20, 0.45);
+}
+
+body.selecting #shade {
+  background: transparent;
+}
+
+#sel {
+  position: fixed;
+  border: 1.5px solid #2fc4b2;
+  box-shadow: 0 0 0 9999px rgba(10, 14, 20, 0.45);
+  border-radius: 2px;
+}
+
+#sel[hidden] {
+  display: none;
+}
+
+#size {
+  position: absolute;
+  left: 0;
+  top: -26px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #1f9e8f;
+  color: #fff;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#hint {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.95);
+  color: #1d2430;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+body.selecting #hint {
+  opacity: 0;
+}
+
+kbd {
+  font: 11px ui-monospace, Consolas, monospace;
+  border: 1px solid #d5dae1;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 4px;
+}

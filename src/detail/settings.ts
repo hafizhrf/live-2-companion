@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 /** The parts of config.json the settings touch (camelCase, as stored). */
 interface Config {
   window: { height: number };
-  hotkeys: { gamingMode: string; chat: string; look: string };
+  hotkeys: { gamingMode: string; chat: string; look: string; snip: string };
   gaming: { autoDetect: boolean; anyFullscreen: boolean; gameExes: string[]; ignoreExes: string[] };
   render: { maxFps: number; props: Record<string, boolean> };
   brain: {
@@ -30,6 +30,7 @@ interface Config {
     params: Record<string, unknown>;
   };
   idle: { enabled: boolean; minMinutes: number; maxMinutes: number };
+  palette: { position: "top" | "bottom" };
 }
 
 interface SettingsView {
@@ -61,7 +62,18 @@ type Row =
   | { kind: "text"; label: string; desc?: string; placeholder?: string; mono?: boolean; get: (c: Config) => string; set: (v: string) => Patch }
   | { kind: "list"; label: string; desc?: string; placeholder?: string; get: (c: Config) => string[]; set: (v: string[]) => Patch }
   | { kind: "shortcut"; label: string; desc?: string; get: (c: Config) => string; set: (v: string) => Patch }
-  | { kind: "buttons"; label: string; desc?: string; buttons: { label: string; run: () => Promise<unknown> }[] };
+  | { kind: "buttons"; label: string; desc?: string; buttons: { label: string; run: () => Promise<unknown> }[] }
+  | { kind: "engine"; label: string };
+
+/** Voice engine install state (voice_setup.rs). */
+interface EngineState {
+  phase: "idle" | "checking" | "downloading" | "extracting" | "ready" | "error" | "unsupported";
+  received: number;
+  total: number;
+  message: string | null;
+  gpu: string | null;
+  engineDir: string;
+}
 
 interface Section {
   title: string;
@@ -187,6 +199,7 @@ const SECTIONS: Section[] = [
   {
     title: "Voice",
     rows: [
+      { kind: "engine", label: "Voice engine" },
       { kind: "toggle", label: "Voice", desc: "Off: silent subtitles only.", get: (c) => c.tts.enabled, set: (v) => ({ tts: { enabled: v } }) },
       { kind: "toggle", label: "Mute", get: (c) => c.tts.muted, set: (v) => ({ tts: { muted: v } }) },
       {
@@ -224,7 +237,8 @@ const SECTIONS: Section[] = [
       {
         kind: "text",
         label: "GPT-SoVITS folder",
-        placeholder: "D:\\Kerja\\Kyou\\gpt-sovits",
+        desc: "Leave empty for the default (installed automatically).",
+        placeholder: "Default",
         mono: true,
         get: (c) => c.tts.engineDir ?? "",
         set: (v) => ({ tts: { engineDir: v.trim() || null } }),
@@ -232,7 +246,8 @@ const SECTIONS: Section[] = [
       {
         kind: "text",
         label: "Reference clip",
-        desc: "3–10 s of her voice (WAV).",
+        desc: "3–10 s of her voice (WAV). Empty: the clip that comes with the app.",
+        placeholder: "Bundled clip",
         mono: true,
         get: (c) => c.tts.refAudio ?? "",
         set: (v) => ({ tts: { refAudio: v.trim() || null } }),
@@ -270,6 +285,17 @@ const SECTIONS: Section[] = [
       },
       {
         kind: "choice",
+        label: "Ask palette",
+        desc: "Where the Ctrl+Shift+Space box opens.",
+        options: [
+          { value: "top", label: "Top" },
+          { value: "bottom", label: "Bottom" },
+        ],
+        get: (c) => c.palette.position,
+        set: (v) => ({ palette: { position: v } }),
+      },
+      {
+        kind: "choice",
         label: "Frame rate",
         desc: "Lower saves battery.",
         options: [
@@ -293,6 +319,13 @@ const SECTIONS: Section[] = [
     rows: [
       { kind: "shortcut", label: "Ask Huohuo", get: (c) => c.hotkeys.chat, set: (v) => ({ hotkeys: { chat: v } }) },
       { kind: "shortcut", label: "Show her your screen", get: (c) => c.hotkeys.look, set: (v) => ({ hotkeys: { look: v } }) },
+      {
+        kind: "shortcut",
+        label: "Snip an area",
+        desc: "Select part of the screen, then add context before sending.",
+        get: (c) => c.hotkeys.snip,
+        set: (v) => ({ hotkeys: { snip: v } }),
+      },
       { kind: "shortcut", label: "Gaming Mode / Hide", get: (c) => c.hotkeys.gamingMode, set: (v) => ({ hotkeys: { gamingMode: v } }) },
     ],
   },
@@ -301,6 +334,7 @@ const SECTIONS: Section[] = [
 // ---------------------------------------------------------------- rendering
 
 let view: SettingsView | null = null;
+let engine: EngineState | null = null;
 let root: HTMLElement;
 let toastEl: HTMLElement;
 let toastTimer: number | undefined;
@@ -345,6 +379,29 @@ function accelerator(e: KeyboardEvent): string | null {
   if (key === " ") key = "Space";
   parts.push(key);
   return parts.length > 1 ? parts.join("+") : null; // require a modifier for a global shortcut
+}
+
+/** One line about the voice engine for the Settings row. */
+function engineText(): string {
+  const e = engine;
+  if (!e) return "";
+  const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+  switch (e.phase) {
+    case "ready":
+      return `Ready in ${e.engineDir}`;
+    case "checking":
+      return "Checking your graphics card…";
+    case "downloading":
+      return `Downloading ${gb(e.received)} of ${gb(e.total)}${e.gpu ? ` for ${e.gpu}` : ""}. She uses subtitles until it is done.`;
+    case "extracting":
+      return e.message ?? "Unpacking…";
+    case "unsupported":
+      return e.message ?? "Not available on this PC.";
+    case "error":
+      return e.message ?? "Setup failed.";
+    default:
+      return e.message ?? "Not installed yet (about 9 GB download, NVIDIA GPU needed).";
+  }
 }
 
 function control(row: Row, c: Config): HTMLElement {
@@ -462,6 +519,31 @@ function control(row: Row, c: Config): HTMLElement {
       });
       return b;
     }
+    case "engine": {
+      const wrap = el("div", "engine");
+      const e = engine;
+      if (!e) return wrap;
+      const button = (label: string, cmd: string, primary = false) => {
+        const b = el("button", primary ? "btn allow" : "btn", label);
+        b.addEventListener("click", () => void invoke(cmd).catch((err) => toast(String(err), true)));
+        return b;
+      };
+      if (e.phase === "downloading" || e.phase === "checking" || e.phase === "extracting") {
+        const bar = el("div", "progress");
+        const fill = el("div", "progress-fill");
+        const pct = e.total > 0 ? (e.received / e.total) * 100 : 0;
+        fill.style.width = e.phase === "extracting" ? "100%" : `${pct}%`;
+        if (e.phase !== "downloading") bar.classList.add("busy");
+        bar.append(fill);
+        wrap.append(bar);
+        if (e.phase === "downloading") wrap.append(button("Pause", "voice_setup_cancel"));
+      } else if (e.phase === "ready") {
+        wrap.append(el("span", "engine-ok", "Installed"));
+      } else if (e.phase !== "unsupported") {
+        wrap.append(button(e.phase === "error" ? "Retry" : e.message ? "Resume" : "Install", "voice_setup_start", true));
+      }
+      return wrap;
+    }
     case "buttons": {
       const wrap = el("div", "buttons");
       for (const { label, run } of row.buttons) {
@@ -498,7 +580,10 @@ function render(): void {
       const line = el("div", `row${wide ? " wide" : ""}`);
       const text = el("div", "row-text");
       text.append(el("div", "row-label", row.label));
-      const desc = row.kind === "autostart" && view.dev ? "Available in the installed app." : row.desc;
+      const desc =
+        row.kind === "autostart" && view.dev ? "Available in the installed app."
+        : row.kind === "engine" ? engineText()
+        : row.desc;
       if (desc) text.append(el("div", "row-desc", desc));
       line.append(text, control(row, c));
       card.append(line);
@@ -523,7 +608,12 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
   root = container;
   toastEl = el("div", "settings-toast");
   view = await invoke<SettingsView>("settings_get");
+  engine = await invoke<EngineState>("voice_setup_status");
   render();
+  await listen<EngineState>("voice:setup", (e) => {
+    engine = e.payload;
+    render();
+  });
   await listen<SettingsView>("settings:changed", (e) => {
     view = e.payload;
     render();
@@ -533,5 +623,6 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
 /** Refresh from the core (e.g. size changed with Ctrl+scroll) when the tab is opened. */
 export async function refreshSettings(): Promise<void> {
   view = await invoke<SettingsView>("settings_get");
+  engine = await invoke<EngineState>("voice_setup_status");
   render();
 }

@@ -116,6 +116,21 @@ pub fn capture_active_monitor() -> Result<Shot, String> {
     })
 }
 
+/// An attachment (JPEG ≤ MAX_EDGE + thumbnail, base64) from any image, e.g. a snipped area.
+pub fn attachment_from(image: RgbaImage) -> Result<(String, String), String> {
+    let full = fit(image, MAX_EDGE);
+    let thumb = fit(full.clone(), THUMB_EDGE);
+    Ok((encode_jpeg(&full)?, encode_jpeg(&thumb)?))
+}
+
+/// Raw JPEG bytes at the given quality (the snip overlay's frozen frame).
+pub fn jpeg_bytes(image: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
+    let rgb = DynamicImage::ImageRgba8(image.clone()).to_rgb8();
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, quality).encode_image(&rgb).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
 fn fit(image: RgbaImage, max_edge: u32) -> RgbaImage {
     let (w, h) = image.dimensions();
     let long = w.max(h);

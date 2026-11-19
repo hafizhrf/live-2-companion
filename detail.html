@@ -9,6 +9,10 @@
   <body>
     <header>
       <div class="status"><span class="dot" id="dot"></span><span id="state"></span></div>
+      <button class="back-btn" id="back" title="Back to chat (Esc)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+        Back
+      </button>
       <div class="view-title" id="view-title">Settings</div>
 
       <div class="dropdown" id="access">
@@ -50,6 +54,7 @@
     </main>
 
     <section class="settings" id="settings" hidden></section>
+    <section class="welcome" id="welcome" hidden></section>
 
     <footer class="composer" id="composer">
       <div class="attachment" id="attach" hidden>

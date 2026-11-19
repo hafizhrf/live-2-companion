@@ -40,6 +40,8 @@ pub struct HotkeyCfg {
     pub chat: String,
     /// Screenshot the active monitor and attach it to the next chat message.
     pub look: String,
+    /// Select an area of the screen (snipping) and attach it to the next chat message.
+    pub snip: String,
 }
 
 impl Default for HotkeyCfg {
@@ -48,6 +50,7 @@ impl Default for HotkeyCfg {
             gaming_mode: "CmdOrCtrl+Shift+M".into(),
             chat: "CmdOrCtrl+Shift+Space".into(),
             look: "CmdOrCtrl+Shift+L".into(),
+            snip: "CmdOrCtrl+Shift+S".into(),
         }
     }
 }
@@ -190,14 +193,18 @@ impl Default for RenderCfg {
 #[serde(default, rename_all = "camelCase")]
 pub struct TtsCfg {
     pub enabled: bool,
-    /// GPT-SoVITS folder (contains `api_v2.py`). Empty = no voice (silent subtitles).
+    /// GPT-SoVITS folder (contains `api_v2.py`). Empty = the default location (dev: the repo's
+    /// `engine/gpt-sovits`; installed: the app's local data folder), see voice_setup.rs.
     pub engine_dir: Option<String>,
+    /// The first-run choice was made (install the voice, or no voice for weaker PCs).
+    pub setup_done: bool,
     /// Python to run it with; default `<engineDir>/runtime/python.exe` (the Windows package).
     pub python: Option<String>,
     pub port: u16,
     /// Inference config, relative to `engineDir`.
     pub engine_config: String,
-    /// Reference clip of her voice (3–10 s) and its exact transcript.
+    /// Reference clip of her voice (empty = the clip bundled with the app) and its exact
+    /// transcript. Clip of her voice (3–10 s) and its exact transcript.
     pub ref_audio: Option<String>,
     pub ref_text: String,
     pub ref_lang: String,
@@ -218,11 +225,12 @@ impl Default for TtsCfg {
         Self {
             enabled: true,
             engine_dir: None,
+            setup_done: false,
             python: None,
             port: 9880,
             engine_config: "GPT_SoVITS/configs/tts_infer.yaml".into(),
             ref_audio: None,
-            ref_text: String::new(),
+            ref_text: "私が一息つくとき、静寂も休憩してる。".into(), // the bundled clip
             ref_lang: "ja".into(),
             text_lang: "ja".into(),
             streaming_mode: 2,
@@ -232,6 +240,23 @@ impl Default for TtsCfg {
             muted: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PalettePosition {
+    /// Top center of the screen, like Spotlight / Cmd+P.
+    #[default]
+    Top,
+    /// Bottom center, just above the taskbar.
+    Bottom,
+}
+
+/// The ask palette (Ctrl+Shift+Space).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PaletteCfg {
+    pub position: PalettePosition,
 }
 
 /// Idle chatter: a short spontaneous line now and then (see idle.rs).
@@ -260,6 +285,7 @@ pub struct Config {
     pub brain: BrainCfg,
     pub tts: TtsCfg,
     pub idle: IdleCfg,
+    pub palette: PaletteCfg,
 }
 
 pub struct ConfigState {

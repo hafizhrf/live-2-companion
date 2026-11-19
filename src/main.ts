@@ -8,13 +8,35 @@ import { AlphaHitTester } from "./live2d/hittest";
 import { MOOD_NAMES, PROPS, PROP_NAMES, isMood } from "./live2d/moods";
 import { attachDragAndClick } from "./interaction/drag";
 import { attachWheelResize, resetSize, resizeBy } from "./interaction/resize";
-import { brain, type BrainStatus } from "./brain";
+import { brain, isBusy, type BrainStatus, type Say } from "./brain";
+import type { Mood } from "./live2d/moods";
 import { Bubble } from "./bubble";
 import { ApprovalCard } from "./approval";
-import { DIZZY_LINES, SpinDetector, pick, startSleepiness } from "./easter";
+import {
+  DIZZY_LINES,
+  LINES,
+  ShakeDetector,
+  SpinDetector,
+  StareDetector,
+  PatDetector,
+  TapStreak,
+  pick,
+  startSleepiness,
+} from "./easter";
 import { Voice, tts } from "./voice";
 
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
+
+/** Open hand (pat cursor) shown over her head. */
+const HAND_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'>
+    <path d='M11 17V7.5a1.8 1.8 0 0 1 3.6 0V15V5.5a1.8 1.8 0 0 1 3.6 0V15V6.8a1.8 1.8 0 0 1 3.6 0V16V10a1.8 1.8 0 0 1 3.6 0v9c0 5.2-3.6 9-8.4 9h-1.2c-3 0-4.9-1.4-6.6-3.8L5.1 18.9a1.8 1.8 0 0 1 2.8-2.2z'
+      fill='#ffffff' stroke='#1f2937' stroke-width='1.6' stroke-linejoin='round'/>
+  </svg>`,
+)}") 16 16, grab`;
+/** Strokes for "that tickles", and for hiding from too many pats. */
+const PAT_SHY_AT = 4;
+const PAT_HIDE_AT = 16;
 const errorBox = document.getElementById("error") as HTMLDivElement;
 
 function showError(message: string): void {
@@ -194,34 +216,126 @@ async function boot(): Promise<void> {
   let cursor: { x: number; y: number } | null = null;
   // Easter egg: circle the cursor around her head and she gets dizzy (wired up below).
   let onSpin = () => {};
+  let onStare = () => {};
   const spinner = new SpinDetector(() => onSpin());
+  const starer = new StareDetector(() => onStare());
+  let cursorMovedAt = performance.now();
   await ipc.onCursor(({ x, y }) => {
     tester.request(x, y);
     cursor = { x, y };
     if (!talking) stage.lookAt(x, y);
     spinner.feed(x, y, stage.headArea);
+    starer.feed(x, y, stage.headArea);
+    cursorMovedAt = performance.now();
   });
 
-  // Click her: a little reaction + open/close the ask palette.
-  attachDragAndClick(canvas, (x, y) => {
-    stage.react(x, y);
-    void brain.togglePalette();
+  // Her head: above the eyes (with a little margin below), not too far to the sides.
+  const onHead = (x: number, y: number) => {
+    const h = stage.headArea;
+    return y < h.y + h.radius * 0.15 && Math.abs(x - h.x) < h.radius * 0.75;
+  };
+  // A hand cursor over her head: she can be patted there.
+  canvas.addEventListener("pointermove", (e) => {
+    canvas.style.cursor = onHead(e.clientX, e.clientY) ? HAND_CURSOR : "";
+  });
+
+  // Click: a little reaction + the ask palette. Quick repeated clicks on her body are pokes;
+  // rubbing her head is a pat. Both build up to easter eggs (wired up below).
+  const taps = new TapStreak();
+  let onRepeatPoke = (_n: number) => {};
+  let onPat = (_x: number, _y: number) => {};
+  let onPatEnd = () => {};
+  attachDragAndClick(canvas, {
+    isHead: onHead,
+    onClick: (x, y) => {
+      const zone = onHead(x, y) ? "head" : "body";
+      const n = taps.tap(zone);
+      if (n === 1) {
+        stage.react(x, y);
+        void brain.togglePalette();
+        return;
+      }
+      if (n === 2) void brain.closePalette(); // a repeat, not a question
+      if (zone === "body") onRepeatPoke(n);
+      else stage.playMood("happy");
+    },
+    onPatMove: (x, y) => {
+      tester.hold = true; // keep the mouse while rubbing, even over transparent pixels
+      onPat(x, y);
+    },
+    onPatEnd: () => {
+      tester.hold = false;
+      onPatEnd();
+    },
   });
 
   attachWheelResize(canvas);
 
   const { bubble, voice, ask } = await wireBrain(stage, tester);
 
+  // ---------------------------------------------------------------- easter eggs
+  // All local (her voice, no Claude). Never while Claude answers or a permission card is up.
+  let brainBusy = false;
+  await brain.on.status((s) => (brainBusy = isBusy(s) && !s.quiet));
+  const eggBusy = () => brainBusy || ask.showing;
+  const eggSay = (lines: Say[], mood?: Mood) => {
+    if (eggBusy()) return;
+    if (mood) stage.playMood(mood, 7000);
+    voice.speak(pick(lines));
+  };
+
   onSpin = () => {
-    if (talking || ask.showing) return; // not while she is answering or asking
+    if (talking || eggBusy()) return;
     stage.dizzy();
     voice.speak(pick(DIZZY_LINES));
   };
+  const shaker = new ShakeDetector(() => {
+    if (eggBusy()) return;
+    stage.dizzy();
+    voice.speak(pick(LINES.shaken));
+  });
+  await getCurrentWindow().onMoved(({ payload }) => shaker.feed(payload.x));
+  onStare = () => {
+    if (!talking) eggSay(LINES.stare, "blush");
+  };
+  onRepeatPoke = (n) => {
+    if (n === 3) eggSay(LINES.pokeNervous, "nervous");
+    else if (n === 6) eggSay(LINES.pokeAngry, "angry");
+    else if (n < 6) stage.playMood("no");
+  };
+
+  // Head pats: eyes closed and blushing while rubbed; a few strokes → "that tickles", a long
+  // pat → she hides (behind her pillow or flag).
+  const pats = new PatDetector();
+  let patIdle: number | undefined;
+  onPat = (x, y) => {
+    const stroke = pats.feed(x, y);
+    if (pats.strokes === 0) return; // not a real stroke yet
+    window.clearTimeout(patIdle);
+    if (stroke && pats.strokes === 1) stage.patFace();
+    if (stroke && pats.strokes === PAT_SHY_AT && !eggBusy()) voice.speak(pick(LINES.patShy));
+    if (stroke && pats.strokes === PAT_HIDE_AT) {
+      pats.reset();
+      eggSay(LINES.patHide, "scared"); // hides behind her pillow or flag
+      return;
+    }
+    patIdle = window.setTimeout(onPatEnd, 1200); // hand resting: the pat is over
+  };
+  onPatEnd = () => {
+    window.clearTimeout(patIdle);
+    if (pats.strokes > 0 && !talking) stage.clearMood();
+    pats.reset();
+  };
+  await listen("easter:welcome-back", () => eggSay(LINES.welcomeBack, "happy"));
   // Easter egg: sleepier the later it gets; nods off now and then deep in the night.
   startSleepiness({
     setDrowsiness: (level) => stage.setDrowsiness(level),
     doze: () => stage.doze(),
-    busy: () => talking || ask.showing,
+    busy: () => talking || eggBusy(),
+    // Only if they are actually still up (moved the mouse in the last few minutes).
+    bedtime: () => {
+      if (performance.now() - cursorMovedAt < 3 * 60_000) eggSay(LINES.bedtime, "sleepy");
+    },
   });
 
   // Settings tab: render options apply live; "Test voice" speaks a sample line.

@@ -14,6 +14,10 @@ Live2DModel.registerTicker(PIXI.Ticker);
 
 /** Cursor distance (as a fraction of her height) at which she looks fully that way. */
 const LOOK_RADIUS = 0.4;
+/** Length of the `qizi` (talisman flag) motion: the pillow stays hidden meanwhile. */
+const FLAG_MOTION_MS = 8000;
+/** Drowsiness from which she hugs her pillow (~23:00). */
+const SLEEPY_PILLOW_AT = 0.6;
 /** Leave a little air around the measured art (physics sway is not part of the measurement). */
 const FIT_MARGIN = 0.97;
 
@@ -67,6 +71,11 @@ async function measureContentCached(rig: Rig, internal: Cubism4InternalModel, mo
 
 export class Stage {
   private moodTimer: number | undefined;
+  /** Pillow wanted by the user (menu / settings) and by sleepiness; hidden while the flag is out. */
+  private userPillow = false;
+  private sleepyPillow = false;
+  private flagOutUntil = 0;
+  private flagTimer: number | undefined;
   /** Eye center in window CSS px — the origin for head/eye tracking. */
   private head = { x: 0, y: 0 };
   private lookRadius = 1;
@@ -168,6 +177,11 @@ export class Stage {
   }
 
   setProp(name: PropName, shown: boolean): void {
+    if (name === "pillow") {
+      this.userPillow = shown;
+      this.updatePillow();
+      return;
+    }
     this.rig.setProp(PROPS[name], shown);
   }
 
@@ -176,6 +190,30 @@ export class Stage {
    * Apply a mood: expression overlay + face + optional one-shot motion. The face/expression are
    * held for `holdMs`, or until the next mood / `clearMood()` when `holdMs` is 0.
    */
+  /** The pillow and the talisman flag share her hands: never both at once. */
+  private get flagOut(): boolean {
+    return performance.now() < this.flagOutUntil;
+  }
+
+  private get pillowShown(): boolean {
+    return (this.userPillow || this.sleepyPillow) && !this.flagOut;
+  }
+
+  private updatePillow(): void {
+    this.rig.setProp(PROPS.pillow, this.pillowShown);
+  }
+
+  /**
+   * The motion to actually play for a mood, resolving pillow ↔ flag conflicts: holding the
+   * pillow, she hides behind it instead of pulling out the flag; while the flag is out, no
+   * pillow hug.
+   */
+  private resolveMotion(motion: string | undefined): string | undefined {
+    if (motion === "qizi" && this.pillowShown) return "zhentou";
+    if (motion === "zhentou" && this.flagOut) return undefined;
+    return motion;
+  }
+
   playMood(mood: Mood, holdMs = 6000): void {
     const spec: MoodSpec = MOODS[mood];
     const expressions = this.model.internalModel.motionManager.expressionManager;
@@ -184,8 +222,17 @@ export class Stage {
     if (spec.expression) void this.model.expression(spec.expression);
     else expressions?.resetExpression();
     this.rig.setFace(spec.face ?? null);
+    this.rig.awake = spec.expression === "white eyes";
 
-    if (spec.motion) void this.model.motion(spec.motion, 0, MotionPriority.FORCE);
+    const motion = this.resolveMotion(spec.motion);
+    if (motion === "qizi") {
+      // The flag motion lasts 8 s: the pillow steps aside until it is put away.
+      this.flagOutUntil = performance.now() + FLAG_MOTION_MS;
+      this.updatePillow();
+      window.clearTimeout(this.flagTimer);
+      this.flagTimer = window.setTimeout(() => this.updatePillow(), FLAG_MOTION_MS + 50);
+    }
+    if (motion) void this.model.motion(motion, 0, MotionPriority.FORCE);
 
     if (holdMs > 0 && (spec.expression || spec.face)) {
       this.moodTimer = window.setTimeout(() => this.clearMood(), holdMs);
@@ -201,14 +248,46 @@ export class Stage {
   dizzy(seconds = 4.2): void {
     window.clearTimeout(this.moodTimer);
     void this.model.expression("white eyes");
-    this.rig.setFace({ ParamBrowLAngle: 0.9, ParamBrowRAngle: 0.9, ParamMouthForm: -0.6, Param116: 0.8 });
+    this.rig.setFace({
+      ParamEyeLOpen: 1.3, // wide open: big round white eyes
+      ParamEyeROpen: 1.3,
+      ParamBrowLY: 0.6,
+      ParamBrowRY: 0.6,
+      ParamBrowLAngle: 0.9,
+      ParamBrowRAngle: 0.9,
+      ParamMouthForm: -0.6,
+      Param116: 0.8,
+    });
     this.rig.startDizzy(seconds);
     this.moodTimer = window.setTimeout(() => this.clearMood(), seconds * 1000 + 300);
+  }
+
+  /** Being patted: eyes closed in a happy smile, blushing, leaning into the hand. */
+  patFace(): void {
+    window.clearTimeout(this.moodTimer);
+    this.rig.awake = false;
+    this.model.internalModel.motionManager.expressionManager?.resetExpression();
+    this.rig.setFace({
+      ParamEyeLSmile: 1,
+      ParamEyeRSmile: 1,
+      ParamEyeLOpen: 0.15,
+      ParamEyeROpen: 0.15,
+      ParamMouthForm: 1,
+      ParamCheek: 0.7,
+      ParamAngleZ: 7,
+      Param110: -0.25,
+    });
   }
 
   /** 0 = awake … 1 = very sleepy (late at night). */
   setDrowsiness(level: number): void {
     this.rig.setDrowsiness(level);
+    // Sleepy: she hugs her pillow (back to the user's setting once awake).
+    const sleepy = level >= SLEEPY_PILLOW_AT;
+    if (sleepy !== this.sleepyPillow) {
+      this.sleepyPillow = sleepy;
+      this.updatePillow();
+    }
   }
 
   /** Nod off for a moment (the dozing motion). */
@@ -228,6 +307,7 @@ export class Stage {
   /** Relax back to a neutral face. */
   clearMood(): void {
     window.clearTimeout(this.moodTimer);
+    this.rig.awake = false;
     this.model.internalModel.motionManager.expressionManager?.resetExpression();
     this.rig.setFace(null);
   }

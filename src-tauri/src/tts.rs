@@ -44,15 +44,18 @@ impl Tts {
         }
     }
 
-    /// Whether a voice is configured at all (otherwise the widget shows silent subtitles).
-    pub fn configured(cfg: &TtsCfg) -> bool {
-        cfg.enabled && cfg.engine_dir.is_some() && cfg.ref_audio.is_some()
+    /// Whether a voice is ready (otherwise the widget shows silent subtitles): enabled, engine
+    /// installed, reference clip present.
+    pub fn configured(app: &AppHandle, cfg: &TtsCfg) -> bool {
+        cfg.enabled
+            && crate::voice_setup::installed(&crate::voice_setup::engine_dir(app, cfg))
+            && crate::voice_setup::ref_audio(app, cfg).is_file()
     }
 
     /// Start the server in the background if it is not running (no-op when not configured).
     pub fn warm(&self, app: &AppHandle) {
         let cfg = app.state::<ConfigState>().snapshot().tts;
-        if !Self::configured(&cfg) || cfg.muted {
+        if !Self::configured(app, &cfg) || cfg.muted {
             return;
         }
         let mut st = self.state.lock().unwrap();
@@ -72,7 +75,7 @@ impl Tts {
         on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), String> {
         let cfg = app.state::<ConfigState>().snapshot().tts;
-        if !Self::configured(&cfg) {
+        if !Self::configured(app, &cfg) {
             return Err("Voice is not set up.".into());
         }
         {
@@ -97,7 +100,8 @@ impl Tts {
             }
         }
 
-        let result = request(&cfg, text, on_chunk);
+        let ref_audio = crate::voice_setup::ref_audio(app, &cfg);
+        let result = request(&cfg, &ref_audio, text, on_chunk);
         if let Err(e) = &result {
             if e.starts_with("connect:") {
                 // The server went away (crash / killed): start fresh next time.
@@ -203,7 +207,8 @@ fn log_path(app: &AppHandle) -> PathBuf {
 }
 
 fn spawn(app: &AppHandle, cfg: &TtsCfg) -> Result<Child, String> {
-    let dir = PathBuf::from(cfg.engine_dir.as_deref().unwrap_or_default());
+    let dir = crate::voice_setup::engine_dir(app, cfg);
+    let _ = crate::voice_setup::ensure_engine_config(&dir);
     if !dir.join("api_v2.py").is_file() {
         return Err(format!("api_v2.py not found in {}", dir.display()));
     }
@@ -253,7 +258,12 @@ fn healthy(port: u16) -> bool {
         .is_ok_and(|r| r.status().is_success())
 }
 
-fn request(cfg: &TtsCfg, text: &str, on_chunk: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), String> {
+fn request(
+    cfg: &TtsCfg,
+    ref_audio: &std::path::Path,
+    text: &str,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<(), String> {
     let text = crate::speech::speakable_ja(text);
     if text.is_empty() {
         return Ok(()); // nothing speakable: the widget shows a silent subtitle
@@ -278,7 +288,7 @@ fn request(cfg: &TtsCfg, text: &str, on_chunk: &mut dyn FnMut(&[u8]) -> bool) ->
         .get(&format!("http://127.0.0.1:{}/tts", cfg.port))
         .query("text", &text)
         .query("text_lang", &cfg.text_lang)
-        .query("ref_audio_path", cfg.ref_audio.as_deref().unwrap_or_default())
+        .query("ref_audio_path", &ref_audio.display().to_string())
         .query("prompt_text", &cfg.ref_text)
         .query("prompt_lang", &cfg.ref_lang)
         .query("media_type", "wav")

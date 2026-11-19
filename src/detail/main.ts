@@ -4,6 +4,8 @@ import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { mountSettings, refreshSettings } from "./settings";
+import { showWelcome } from "./welcome";
+import { invoke } from "@tauri-apps/api/core";
 import { brain, isBusy, type Approval, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -86,7 +88,15 @@ function renderEntry(entry: Entry): HTMLElement {
   const says = entry.says.filter((s) => s.en.trim());
   if (says.length) {
     const wrap = el("div", "says");
-    says.forEach((s) => wrap.append(el("p", "", s.en)));
+    says.forEach((s) => {
+      // *Roleplay actions* in italics, without the asterisks.
+      const p = el("p");
+      s.en.split(/(\*[^*]+\*)/).forEach((seg) => {
+        if (/^\*[^*]+\*$/.test(seg)) p.append(el("em", "act", seg.slice(1, -1)));
+        else if (seg) p.append(seg);
+      });
+      wrap.append(p);
+    });
     box.append(wrap);
   }
   if (entry.detail.trim()) {
@@ -368,6 +378,7 @@ async function showSettings(on: boolean): Promise<void> {
   }
 }
 gear.addEventListener("click", () => void showSettings(settingsPane.hidden));
+$<HTMLButtonElement>("back").addEventListener("click", () => void showSettings(false));
 
 $<HTMLButtonElement>("new").addEventListener("click", () => {
   void brain.newChat();
@@ -414,6 +425,23 @@ async function boot(): Promise<void> {
   const snapshot = await brain.snapshot();
   approvals = snapshot.approvals;
   snapshot.entries.forEach(upsert);
+
+  // First run: the voice setup screen comes first.
+  const setup = await invoke<{ needsChoice: boolean; phase: string }>("voice_setup_status");
+  if (setup.needsChoice) {
+    const welcome = $<HTMLElement>("welcome");
+    document.body.classList.add("welcome-view");
+    welcome.hidden = false;
+    await showWelcome(welcome);
+    welcome.hidden = true;
+    document.body.classList.remove("welcome-view");
+    const after = await invoke<{ phase: string }>("voice_setup_status");
+    if (after.phase !== "idle" && after.phase !== "ready") {
+      showNotice("Downloading my voice in the background. Progress: Settings → Voice.", [
+        { label: "Show", run: () => void showSettings(true) },
+      ], 10000);
+    }
+  }
   applyStatus(snapshot.status);
   showAttachment(snapshot.attachment);
   input.focus();

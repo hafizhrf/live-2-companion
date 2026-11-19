@@ -1,7 +1,8 @@
 // Ask palette: a Cmd+P / Spotlight-like input bar. Enter sends the question and closes the
 // palette; Huohuo answers in her speech bubble. Esc or clicking elsewhere closes it.
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { brain, isBusy, type BrainStatus } from "../brain";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -25,7 +26,8 @@ let closing = false;
 /** Fit the (transparent) window to the box so nothing invisible blocks clicks. */
 function fitWindow(): void {
   const height = Math.ceil(document.body.getBoundingClientRect().height);
-  void win.setSize(new LogicalSize(window.innerWidth, height));
+  // The core resizes it and keeps it at its edge (top, or above the taskbar at the bottom).
+  void invoke("palette_fit", { height });
 }
 new ResizeObserver(fitWindow).observe(document.body);
 

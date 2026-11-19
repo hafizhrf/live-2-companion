@@ -9,6 +9,8 @@ export class AlphaHitTester {
 
   /** Extra clickable DOM areas (e.g. the speech bubble when it offers details). */
   extraHit: (x: number, y: number) => boolean = () => false;
+  /** Keep catching the mouse everywhere (e.g. during a head pat) regardless of pixels. */
+  hold = false;
 
   constructor(
     private readonly app: PIXI.Application,
@@ -34,7 +36,7 @@ export class AlphaHitTester {
     this.pending = null;
 
     const { width, height } = this.app.screen;
-    let hit = this.extraHit(x, y);
+    let hit = this.hold || this.extraHit(x, y);
     if (!hit && x >= 0 && y >= 0 && x < width && y < height) {
       const renderer = this.app.renderer as PIXI.Renderer;
       const gl = renderer.gl;

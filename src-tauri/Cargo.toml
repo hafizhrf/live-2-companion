@@ -21,8 +21,9 @@ base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 xcap = "0.9"
 # HTTP to the local GPT-SoVITS server (blocking, small).
-ureq = { version = "3", default-features = false }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 regex = "1"
+tauri-plugin-dialog = "2"
 
 # Spotlight-like palette on macOS: a non-activating NSPanel can take keyboard focus even though
 # the app has no Dock icon (Accessory policy) and never becomes the active app.
@@ -34,6 +35,7 @@ windows = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_JobObjects",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",

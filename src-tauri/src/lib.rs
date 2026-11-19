@@ -9,9 +9,11 @@ mod protocol;
 mod route;
 mod screen;
 mod settings;
+mod snip;
 mod speech;
 mod tray;
 mod tts;
+mod voice_setup;
 mod window;
 
 use brain::Brain;
@@ -120,13 +122,13 @@ pub(crate) struct TtsSettings {
     muted: bool,
 }
 
-pub(crate) fn tts_settings_of(cfg: &Config) -> TtsSettings {
-    TtsSettings { available: Tts::configured(&cfg.tts), volume: cfg.tts.volume, muted: cfg.tts.muted }
+pub(crate) fn tts_settings_of(app: &AppHandle, cfg: &Config) -> TtsSettings {
+    TtsSettings { available: Tts::configured(app, &cfg.tts), volume: cfg.tts.volume, muted: cfg.tts.muted }
 }
 
 #[tauri::command]
-fn tts_settings(config: tauri::State<'_, ConfigState>) -> TtsSettings {
-    tts_settings_of(&config.snapshot())
+fn tts_settings(app: AppHandle) -> TtsSettings {
+    tts_settings_of(&app, &app.state::<ConfigState>().snapshot())
 }
 
 /// Streams with an id below this are cancelled (the widget cleared or skipped them).
@@ -174,7 +176,7 @@ async fn tts_set(app: AppHandle, volume: Option<f64>, muted: Option<bool>) -> Tt
     if muted == Some(true) {
         app.state::<Tts>().stop(); // muted: give the VRAM back
     }
-    let settings = tts_settings_of(&config.snapshot());
+    let settings = tts_settings_of(&app, &config.snapshot());
     let _ = app.emit("tts:settings", &settings);
     settings
 }
@@ -219,6 +221,12 @@ async fn toggle_palette(app: AppHandle) -> Result<(), String> {
     window::toggle_palette(&app).map_err(|e| e.to_string())
 }
 
+/// The palette page reports its content height (it grows away from its anchored edge).
+#[tauri::command]
+async fn palette_fit(app: AppHandle, height: f64) {
+    window::fit_palette(&app, height);
+}
+
 #[tauri::command]
 async fn close_palette(app: AppHandle) {
     window::close_palette(&app);
@@ -252,13 +260,15 @@ enum Hotkey {
     GamingMode,
     Chat,
     Look,
+    Snip,
 }
 
-fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 3] {
+fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 4] {
     [
         (Hotkey::GamingMode, cfg.hotkeys.gaming_mode.as_str()),
         (Hotkey::Chat, cfg.hotkeys.chat.as_str()),
         (Hotkey::Look, cfg.hotkeys.look.as_str()),
+        (Hotkey::Snip, cfg.hotkeys.snip.as_str()),
     ]
 }
 
@@ -282,6 +292,9 @@ pub(crate) fn register_hotkeys(app: &AppHandle) -> Vec<String> {
 }
 
 fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
+    if snip::on_shortcut(app, shortcut) {
+        return;
+    }
     let cfg = app.state::<ConfigState>().snapshot();
     let Some(action) = hotkeys(&cfg)
         .into_iter()
@@ -309,6 +322,11 @@ fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
             }
             let _ = window::open_palette(&app);
         }
+        Hotkey::Snip => {
+            if let Err(e) = snip::start(&app) {
+                let _ = app.emit("brain:notice", json!({ "text": e }));
+            }
+        }
         Hotkey::GamingMode => {}
     });
 }
@@ -333,6 +351,7 @@ pub fn run() {
             hibernate::dispatch(app, Action::Restore(Reason::Manual));
         }))
         .plugin(nspanel_plugin())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -352,6 +371,7 @@ pub fn run() {
             app.manage(Geometry::default());
             app.manage(Brain::new());
             app.manage(Tts::new());
+            app.manage(voice_setup::VoiceSetup::default());
             let hibernation = Hibernation::new();
             // Suspended in reverse order: voice, then Claude, then the windows.
             hibernation.register(Arc::new(window::WindowService));
@@ -363,7 +383,17 @@ pub fn run() {
             window::create(&handle)?;
             let _ = register_hotkeys(&handle);
             clickthrough::spawn(handle.clone());
+            // First run: open the conversation window on the voice setup screen (install her
+            // voice, or none for weaker PCs). An interrupted install resumes on its own.
+            if handle.state::<voice_setup::VoiceSetup>().on_startup(&handle) {
+                let app = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let _ = window::open_detail(&app);
+                });
+            }
             idle::spawn(handle.clone());
+            idle::spawn_away_watcher(handle.clone());
             gamedetect::spawn(handle);
             Ok(())
         })
@@ -404,6 +434,15 @@ pub fn run() {
             settings::settings_set_autostart,
             settings::settings_open,
             settings::voice_test,
+            voice_setup::voice_setup_status,
+            voice_setup::voice_setup_start,
+            voice_setup::voice_setup_cancel,
+            voice_setup::voice_setup_probe,
+            voice_setup::voice_setup_choose,
+            snip::snip_image,
+            snip::snip_ready,
+            snip::snip_finish,
+            snip::snip_cancel,
             tts_cancel,
             tts_set,
             brain_attach_screen,
@@ -415,6 +454,7 @@ pub fn run() {
             brain_stop,
             toggle_palette,
             close_palette,
+            palette_fit,
             open_detail,
             close_detail
         ])

@@ -206,17 +206,22 @@ export class Bubble {
     this.bubble.classList.remove("has-more");
     this.text.replaceChildren();
     const words: HTMLElement[] = [];
-    line.split(/(\s+)/).forEach((part) => {
-      if (!part) return;
-      if (/^\s+$/.test(part)) {
-        this.text.append(part);
-        return;
-      }
-      const span = document.createElement("span");
-      span.className = "w";
-      span.textContent = part;
-      words.push(span);
-      this.text.append(span);
+    // *Roleplay actions* read as narration: italic, softer, without the asterisks.
+    line.split(/(\*[^*]+\*)/).forEach((segment) => {
+      const act = /^\*[^*]+\*$/.test(segment);
+      const text = act ? segment.slice(1, -1) : segment;
+      text.split(/(\s+)/).forEach((part) => {
+        if (!part) return;
+        if (/^\s+$/.test(part)) {
+          this.text.append(part);
+          return;
+        }
+        const span = document.createElement("span");
+        span.className = act ? "w act" : "w";
+        span.textContent = part;
+        words.push(span);
+        this.text.append(span);
+      });
     });
 
     this.clip.style.height = "auto";

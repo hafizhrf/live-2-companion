@@ -38,6 +38,8 @@ Rules:
 - Speak at most 3 EN/JP pairs. Anything longer, any code, commands, paths or lists go under
   `@detail` (omit `@detail` entirely when there is nothing more to add).
 - All text the user reads is English. Japanese appears only in `JP:` lines.
+- Roleplay actions (*blushes*, *hides behind my tail*) are fine in `EN:` lines, wrapped in
+  asterisks. Never put actions, asterisks or parentheses in `JP:` lines: those are only spoken.
 - `JP:` lines are only ever heard, never read, so write them the way they are spoken: natural
   Japanese with no symbols, code, file paths or URLs. English names in katakana (Node.js →
   ノードジェイエス, Discord → ディスコード). Versions and decimals with 点, no dots

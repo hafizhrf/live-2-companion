@@ -32,9 +32,9 @@ pnpm tauri build                    # installer (Windows: per-user NSIS setup .e
 
 ## Installer (Windows)
 `pnpm tauri build` produces `src-tauri/target/release/bundle/nsis/Live2Companion_<version>_x64-setup.exe`.
-It installs for the current user (no admin) and bundles the Huohuo model you imported, so the
-setup file is for **your own PC only**: do not share it (the model is © miHoYo). GPT-SoVITS is
-not bundled; the installed app uses the same `config.json` (and so the same voice setup) as dev.
+It installs for the current user (no admin), bundles the Huohuo model and her voice clip, and
+starts the app at the end: the first-run screen then sets up her voice (see Voice). Share it only
+with people you trust: the model is © miHoYo, personal use only.
 Quit the dev app before starting the installed one: only one instance runs at a time.
 
 ## Controls
@@ -42,6 +42,7 @@ Quit the dev app before starting the installed one: only one instance runs at a 
 |---|---|
 | Ask Huohuo | `Cmd+Shift+Space` (macOS) / `Ctrl+Shift+Space` (Windows), or click her. A light palette appears at the top center; `Enter` sends, `Esc` closes. |
 | Show her your screen | `Cmd/Ctrl+Shift+L` (attaches a screenshot to your next question) or the palette's "Screen" chip. You can also just ask "what's on my screen?" and she will look herself. |
+| Snip an area | `Ctrl+Shift+S` / `Cmd+Shift+S`: the screen freezes, drag a rectangle (Esc cancels). The area is attached and the ask palette opens so you can add context before sending. |
 | Answers | Spoken lines appear in her speech bubble. If there is more (code, steps, errors), the bubble shows "Details ›"; click it to open the conversation window. |
 | Voice | She speaks each line in Japanese (GPT-SoVITS, local GPU) with lip-sync while the English subtitle appears. Right-click → Voice: mute / volume. Not set up = silent subtitles. |
 | Fast / Deep | Palette toggle. Fast = Haiku (quick chat), Deep = Opus (code, hard questions). |
@@ -88,21 +89,35 @@ Edit the file only while the app is closed (Tray → Quit). The app keeps the co
 writes it back, for example when you move the widget, so edits made while it runs are overwritten.
 
 ## Voice (GPT-SoVITS)
-She talks with a local [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) `api_v2.py` server that
-the app starts when you ask something (the model loads while Claude thinks) and kills on Gaming Mode
-or Quit, which frees all of its VRAM (~2 GB). Without it she shows silent subtitles.
-1. Download the Windows package from
-   [lj1995/GPT-SoVITS-windows-package](https://huggingface.co/lj1995/GPT-SoVITS-windows-package)
-   (RTX 50 series: the `-nvidia50` build) and extract it, e.g. to `D:\Kerja\Kyou\gpt-sovits`.
-2. A reference clip of her voice: 3–10 s of clean Japanese speech, saved as WAV, plus its exact
-   transcript.
-3. With the app closed, set `tts.engineDir`, `tts.refAudio` and `tts.refText` in `config.json`.
+She talks with a local [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) v2Pro server that the
+app manages: started when she appears, killed on Gaming Mode or Quit (frees its ~2 GB of VRAM).
+Her reference clip and its transcript ship with the app (`src-tauri/resources/voice`).
 
-The server log is written to `tts.log` in the app cache dir
-(`%LOCALAPPDATA%\dev.live2companion.app	ts.log`). Extra `/tts` parameters such as
-`speed_factor` or `top_k` go in `tts.params`. `tts.streamingMode` trades quality for speed:
-`2` (default, ~0.5 s to first audio on an RTX 5050), `3` (~0.35 s, lower quality), `0` (whole
-sentence, ~2 s).
+**Setup is automatic.** On first run the conversation window opens on a setup screen:
+- **Install my voice**: checks the NVIDIA GPU, lets you pick the folder (default below), then
+  downloads the official Windows package in the background (RTX 50 series: the CUDA 12.8
+  `nvidia50` build, others: the standard build; about 9 GB, resumable), unpacks it, writes the
+  inference config and starts her voice. She uses subtitles until it is ready.
+- **No voice (lighter)**: subtitles only, nothing downloaded. For weaker laptops.
+
+Either way, **Settings → Voice** can install it later, show the download progress (pause and
+resume), change the folder, or turn the voice off.
+
+| | Engine folder (default) |
+|---|---|
+| `pnpm tauri dev` | `<repo>/engine/gpt-sovits` (gitignored) |
+| Installed app | `%LOCALAPPDATA%\dev.live2companion.app\gpt-sovits` |
+
+Needs: Windows 10/11, an NVIDIA GPU with a current driver, ~20 GB free while installing
+(~10 GB after). Without an NVIDIA GPU she simply uses subtitles.
+
+Manual install (optional): extract a package from
+[lj1995/GPT-SoVITS-windows-package](https://huggingface.co/lj1995/GPT-SoVITS-windows-package)
+into the engine folder (or set it in Settings → Voice); the app adds its config on start.
+
+Tuning: `tts.streamingMode` trades quality for speed (`2` default, ~0.5 s to first audio on an
+RTX 5050; `3` faster; `0` whole sentence), extra `/tts` parameters such as `speed_factor` go in
+`tts.params`. Server log: `%LOCALAPPDATA%\dev.live2companion.app	ts.log`.
 
 ## Windows: keeping Live2D on the Intel iGPU
 1. The default `webviewArgs` already pass `--force_low_power_gpu`, and the WebGL context requests

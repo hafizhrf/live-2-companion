@@ -432,6 +432,13 @@ impl Brain {
         Ok(thumb)
     }
 
+    /// Attach an image (e.g. a snipped area) to the next question.
+    pub fn set_attachment(&self, app: &AppHandle, jpeg_b64: String, thumb_b64: String) {
+        let thumb = thumb_b64.clone();
+        self.inner.lock().unwrap().attachment = Some(Attachment { jpeg_b64, thumb_b64 });
+        let _ = app.emit("brain:attachment", json!({ "thumb": thumb }));
+    }
+
     pub fn clear_attachment(&self, app: &AppHandle) {
         self.inner.lock().unwrap().attachment = None;
         let _ = app.emit("brain:attachment", json!({ "thumb": null }));

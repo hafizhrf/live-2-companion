@@ -14,6 +14,9 @@ public/models/*
 # Live2D Cubism Core: proprietary license, downloaded by `pnpm fetch-core`.
 public/lib/live2dcubismcore*
 
+# Voice engine (GPT-SoVITS, ~9 GB): downloaded by the app on first run (see README → Voice).
+engine/
+
 # OS / editor
 .DS_Store
 Thumbs.db

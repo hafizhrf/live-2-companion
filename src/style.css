@@ -320,3 +320,9 @@ body.asking #bubble {
 body.asking .pill {
   opacity: 0;
 }
+
+/* *Roleplay actions* in the bubble: narration, not speech. */
+.bubble .w.act {
+  font-style: italic;
+  color: #6b7280;
+}

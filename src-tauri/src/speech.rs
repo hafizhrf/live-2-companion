@@ -58,6 +58,9 @@ const READINGS: &[(&str, &str)] = &[
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:https?://|www\.)\S+").unwrap());
 static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`]*`").unwrap());
+/// Roleplay actions / stage directions: *blushes*, （顔を隠す）, (smiles), [whispers].
+static ACTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\*[^*]*\*|＊[^＊]*＊|（[^）]*）|\([^)]*\)|\[[^\]]*\]|【[^】]*】").unwrap());
 /// v24.12.0 / ver 3.1 / version 2 → バージョン… (`\b` is Unicode-aware and Japanese counts
 /// as a word character, so ASCII boundaries are spelled out).
 static VERSION: LazyLock<Regex> =
@@ -91,7 +94,8 @@ fn readings(text: &str) -> String {
 }
 
 pub fn speakable_ja(text: &str) -> String {
-    let mut s = CODE.replace_all(text, " ").into_owned();
+    let mut s = ACTION.replace_all(text, " ").into_owned(); // actions are shown, never spoken
+    s = CODE.replace_all(&s, " ").into_owned();
     s = URL.replace_all(&s, "リンク").into_owned();
     s = VERSION
         .replace_all(&s, |c: &Captures| format!("{}バージョン{}", &c[1], c[2].replace('.', "点")))
@@ -143,6 +147,14 @@ mod tests {
         assert_eq!(speakable_ja("`npm install` を実行"), "を実行");
         assert_eq!(speakable_ja("config.jsonを開きます"), "config ドット ジェイソンを開きます");
         assert_eq!(speakable_ja("3~5分"), "3から5分");
+    }
+
+    #[test]
+    fn roleplay_actions_are_not_spoken() {
+        assert_eq!(speakable_ja("え、えっ！*顔を尻尾で隠す* おやすみなさい"), "え、えっ！ おやすみなさい");
+        assert_eq!(speakable_ja("（照れながら）おやすみ"), "おやすみ");
+        assert_eq!(speakable_ja("*blushes* おやすみ (smiles)"), "おやすみ");
+        assert_eq!(speakable_ja("*全部アクション*"), "");
     }
 
     #[test]

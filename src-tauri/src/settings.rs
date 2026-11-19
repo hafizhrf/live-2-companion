@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     config: Config,
@@ -20,6 +20,10 @@ pub struct SettingsView {
     /// dev server, so it is only offered in the installed app.
     dev: bool,
     autostart: bool,
+}
+
+pub(crate) fn view_of(app: &AppHandle) -> SettingsView {
+    view(app)
 }
 
 fn view(app: &AppHandle) -> SettingsView {
@@ -84,7 +88,7 @@ pub async fn settings_update(app: AppHandle, patch: Value) -> Result<SettingsVie
         if after.tts.muted {
             app.state::<Tts>().stop();
         }
-        let _ = app.emit("tts:settings", crate::tts_settings_of(&after));
+        let _ = app.emit("tts:settings", crate::tts_settings_of(&app, &after));
     }
     if changed(|c| json!([c.render.max_fps, c.render.props])) {
         let _ = app.emit_to(window::MAIN, "widget:render", json!({ "maxFps": after.render.max_fps, "props": after.render.props }));
@@ -117,13 +121,7 @@ pub fn settings_open(app: AppHandle, what: String) -> Result<(), String> {
     let path = match what.as_str() {
         "config" => app.path().app_config_dir().map_err(|e| e.to_string())?,
         "ttsLog" => app.path().app_cache_dir().map_err(|e| e.to_string())?.join("tts.log"),
-        "engine" => app
-            .state::<ConfigState>()
-            .snapshot()
-            .tts
-            .engine_dir
-            .map(Into::into)
-            .ok_or("The voice engine folder is not set.")?,
+        "engine" => crate::voice_setup::engine_dir(&app, &app.state::<ConfigState>().snapshot().tts),
         _ => return Err(format!("Unknown location: {what}")),
     };
     if !path.exists() {
@@ -155,12 +153,19 @@ fn merge(target: &mut Value, patch: Value) {
 }
 
 fn validate(c: &mut Config) -> Result<(), String> {
-    for (name, accel) in [("Gaming Mode", &c.hotkeys.gaming_mode), ("Ask", &c.hotkeys.chat), ("Look", &c.hotkeys.look)] {
+    let keys = [
+        ("Gaming Mode", &c.hotkeys.gaming_mode),
+        ("Ask", &c.hotkeys.chat),
+        ("Look", &c.hotkeys.look),
+        ("Snip", &c.hotkeys.snip),
+    ];
+    for (name, accel) in keys {
         accel.parse::<Shortcut>().map_err(|e| format!("{name} shortcut \"{accel}\" is not valid: {e}"))?;
     }
-    let keys = [&c.hotkeys.gaming_mode, &c.hotkeys.chat, &c.hotkeys.look];
-    if keys[0].eq_ignore_ascii_case(keys[1]) || keys[0].eq_ignore_ascii_case(keys[2]) || keys[1].eq_ignore_ascii_case(keys[2]) {
-        return Err("Two shortcuts are the same.".into());
+    for (i, (a, ka)) in keys.iter().enumerate() {
+        if let Some((b, _)) = keys[i + 1..].iter().find(|(_, kb)| kb.eq_ignore_ascii_case(ka)) {
+            return Err(format!("{a} and {b} use the same shortcut."));
+        }
     }
     c.idle.min_minutes = c.idle.min_minutes.clamp(5, 24 * 60);
     c.idle.max_minutes = c.idle.max_minutes.clamp(c.idle.min_minutes, 24 * 60);

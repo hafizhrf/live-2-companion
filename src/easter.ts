@@ -90,11 +90,17 @@ export function startSleepiness(opts: {
   setDrowsiness: (level: number) => void;
   doze: () => void;
   busy: () => boolean;
+  /** Once per night after 02:00, while the user is still up (see bedtimeDue). */
+  bedtime?: () => void;
 }): void {
   let nextDoze = performance.now() + 3 * 60_000;
   const tick = () => {
     const level = drowsinessAt();
     opts.setDrowsiness(level);
+    if (opts.bedtime && !opts.busy() && bedtimeDue()) {
+      opts.bedtime();
+      return;
+    }
     if (level >= 0.7 && !opts.busy() && performance.now() >= nextDoze) {
       opts.doze();
       nextDoze = performance.now() + (3 + Math.random() * 4) * 60_000;
@@ -102,4 +108,189 @@ export function startSleepiness(opts: {
   };
   tick();
   window.setInterval(tick, 60_000);
+}
+
+// ---------------------------------------------------------------- lines (spoken locally)
+
+export const LINES = {
+  patShy: [
+    { en: "Ehehe… that tickles…", jp: "えへへ…くすぐったいです…" },
+    { en: "M-my ears are getting warm…", jp: "み、耳が熱くなってきました…" },
+  ],
+  patHide: [
+    { en: "T-too much! I'm hiding now!", jp: "も、もう無理です！隠れます！" },
+    { en: "Th-that's enough pats for today…!", jp: "きょ、今日はもうなでなで十分です…！" },
+  ],
+  pokeNervous: [
+    { en: "U-um… is something wrong?", jp: "あ、あの…どうかしましたか？" },
+    { en: "Eek! Wh-what was that for?", jp: "ひゃっ！な、なんですか？" },
+  ],
+  pokeAngry: [
+    { en: "Hey! Tail says one more poke and he bites!", jp: "もう！これ以上つついたら、尻尾さんが噛みますよ！" },
+    { en: "Stop poking me…! I'm not a button!", jp: "つつかないでください…！私はボタンじゃありません！" },
+  ],
+  shaken: [
+    { en: "P-please don't shake me…!", jp: "ゆ、揺らさないでください…！" },
+    ...DIZZY_LINES.slice(0, 2),
+  ],
+  stare: [
+    { en: "U-um… why are you staring at me…?", jp: "あ、あの…どうしてじっと見てるんですか…？" },
+    { en: "Is… is there something on my face?", jp: "か、顔に何かついてますか…？" },
+  ],
+  welcomeBack: [
+    { en: "Welcome back! I kept your seat warm.", jp: "おかえりなさい！席、温めておきました。" },
+    { en: "Oh, you're back! I was starting to get lonely…", jp: "あ、おかえりなさい！ちょっと寂しくなってきたところでした…" },
+    { en: "Welcome back~ Did you have a good break?", jp: "おかえりなさい〜。いい休憩できましたか？" },
+  ],
+  bedtime: [
+    { en: "It's past two… please go to sleep soon, okay?", jp: "もう二時を過ぎてますよ…そろそろ寝てくださいね？" },
+    { en: "Even Tail is asleep already… shouldn't you rest too?", jp: "尻尾さんももう寝ちゃいました…あなたも休みませんか？" },
+  ],
+} satisfies Record<string, Say[]>;
+
+// ---------------------------------------------------------------- pats & pokes
+
+/** Clicks on the same zone, each within this long of the previous one, form a streak. */
+const STREAK_GAP_MS = 1500;
+
+export class TapStreak {
+  private zone: string | null = null;
+  private count = 0;
+  private last = -Infinity;
+
+  /** Register a tap; returns its position in the current streak (1, 2, 3…). */
+  tap(zone: "head" | "body"): number {
+    const now = performance.now();
+    if (zone !== this.zone || now - this.last > STREAK_GAP_MS) this.count = 0;
+    this.zone = zone;
+    this.last = now;
+    return ++this.count;
+  }
+}
+
+// ---------------------------------------------------------------- shaken while dragged
+
+/** Direction changes needed within the window, and the travel that counts as a swing. */
+const SHAKE_REVERSALS = 5;
+const SHAKE_WINDOW_MS = 1600;
+const SHAKE_MIN_SWING = 40;
+
+export class ShakeDetector {
+  private lastX: number | null = null;
+  private dir = 0;
+  private swing = 0;
+  private reversals: number[] = [];
+  private lastFired = -Infinity;
+
+  constructor(private readonly onShake: () => void) {}
+
+  /** Feed window positions (any px unit) while she is moved. */
+  feed(x: number): void {
+    const now = performance.now();
+    if (this.lastX !== null) {
+      const dx = x - this.lastX;
+      const dir = Math.sign(dx);
+      if (dir !== 0) {
+        if (dir === -this.dir && this.swing >= SHAKE_MIN_SWING) {
+          this.reversals.push(now);
+          this.swing = 0;
+        }
+        if (dir !== this.dir) this.swing = 0;
+        this.dir = dir;
+        this.swing += Math.abs(dx);
+      }
+    }
+    this.lastX = x;
+    this.reversals = this.reversals.filter((t) => now - t <= SHAKE_WINDOW_MS);
+    if (this.reversals.length >= SHAKE_REVERSALS && now - this.lastFired > COOLDOWN_MS) {
+      this.lastFired = now;
+      this.reversals = [];
+      this.onShake();
+    }
+  }
+}
+
+// ---------------------------------------------------------------- staring at her face
+
+const STARE_MS = 4000;
+/** "On her face": within this fraction of her look radius from her eyes. */
+const FACE_RADIUS = 0.3;
+const STARE_COOLDOWN_MS = 45_000;
+
+export class StareDetector {
+  private timer: number | undefined;
+  private lastFired = -Infinity;
+
+  constructor(private readonly onStare: () => void) {}
+
+  /** Cursor events only come while it moves: resting on her face lets the timer run out. */
+  feed(x: number, y: number, head: { x: number; y: number; radius: number }): void {
+    const onFace = Math.hypot(x - head.x, y - head.y) <= head.radius * FACE_RADIUS;
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!onFace || performance.now() - this.lastFired < STARE_COOLDOWN_MS) return;
+    this.timer = window.setTimeout(() => {
+      this.lastFired = performance.now();
+      this.onStare();
+    }, STARE_MS);
+  }
+}
+
+// ---------------------------------------------------------------- once per night
+
+/** True once per night (02:00–05:00) — remembered across hibernation via localStorage. */
+export function bedtimeDue(date = new Date()): boolean {
+  const h = date.getHours();
+  if (h < 2 || h >= 5) return false;
+  const night = date.toDateString();
+  try {
+    if (localStorage.getItem("l2c:bedtime") === night) return false;
+    localStorage.setItem("l2c:bedtime", night);
+  } catch {
+    // storage unavailable: at worst she says it again after a restart
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- head pats (rubbing)
+
+/** Travel (px) in one direction before a change of direction counts as a stroke. */
+const STROKE_MIN = 12;
+
+/** Counts back-and-forth strokes while the user rubs her head (horizontal or vertical). */
+export class PatDetector {
+  private last: { x: number; y: number } | null = null;
+  private dir = { x: 0, y: 0 };
+  private run = { x: 0, y: 0 };
+  strokes = 0;
+
+  reset(): void {
+    this.last = null;
+    this.dir = { x: 0, y: 0 };
+    this.run = { x: 0, y: 0 };
+    this.strokes = 0;
+  }
+
+  /** Returns true when this move completed a new stroke. */
+  feed(x: number, y: number): boolean {
+    if (!this.last) {
+      this.last = { x, y };
+      return false;
+    }
+    let stroke = false;
+    for (const axis of ["x", "y"] as const) {
+      const d = (axis === "x" ? x : y) - this.last[axis];
+      const dir = Math.sign(d);
+      if (dir === 0) continue;
+      if (dir !== this.dir[axis]) {
+        if (this.dir[axis] !== 0 && this.run[axis] >= STROKE_MIN) stroke = true;
+        this.dir[axis] = dir;
+        this.run[axis] = 0;
+      }
+      this.run[axis] += Math.abs(d);
+    }
+    this.last = { x, y };
+    if (stroke) this.strokes++;
+    return stroke;
+  }
 }

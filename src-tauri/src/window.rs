@@ -58,7 +58,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 /// browser process per user-data folder and refuses to create a webview with different options
 /// (HRESULT 0x8007139F).
 #[cfg(windows)]
-fn browser_args(app: &AppHandle) -> String {
+pub(crate) fn browser_args(app: &AppHandle) -> String {
     let base = app.state::<ConfigState>().snapshot().render.webview_args;
     // Her voice starts without a click on the page (hotkey questions): allow autoplay.
     format!("{base} --autoplay-policy=no-user-gesture-required").trim().to_string()
@@ -71,6 +71,21 @@ fn browser_args(app: &AppHandle) -> String {
 /// refresh) is rewritten *before* it happens to "insert right below the taskbar", so she never
 /// shows above it, not even for a frame. Must run on the thread that owns the window (main).
 pub fn stay_below_taskbar(window: &tauri::Window) {
+    stay_below(window, None);
+}
+
+/// Like [`stay_below_taskbar`], but right below another window (`above`), e.g. the snip
+/// overlay stays below Huohuo even when clicked.
+pub fn stay_below_window(window: &tauri::Window, above: &tauri::Window) {
+    #[cfg(windows)]
+    if let Ok(h) = above.hwnd() {
+        stay_below(window, Some(h.0 as usize));
+    }
+    #[cfg(not(windows))]
+    let _ = (window, above);
+}
+
+fn stay_below(window: &tauri::Window, above: Option<usize>) {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::HWND;
@@ -80,13 +95,14 @@ pub fn stay_below_taskbar(window: &tauri::Window) {
         };
         let Ok(hwnd) = window.hwnd() else { return };
         let hwnd = HWND(hwnd.0);
+        let data = above.unwrap_or(0);
         unsafe {
-            // Same id again just updates the existing subclass, so repeated calls are harmless.
-            let _ = SetWindowSubclass(hwnd, Some(taskbar::below_taskbar_proc), taskbar::SUBCLASS_ID, 0);
-            if let Some(tb) = taskbar::find() {
+            // Same id again just updates the existing subclass (and its target).
+            let _ = SetWindowSubclass(hwnd, Some(taskbar::below_taskbar_proc), taskbar::SUBCLASS_ID, data);
+            if let Some(target) = taskbar::target(data) {
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(tb),
+                    Some(target),
                     0,
                     0,
                     0,
@@ -97,7 +113,7 @@ pub fn stay_below_taskbar(window: &tauri::Window) {
         }
     }
     #[cfg(not(windows))]
-    let _ = window;
+    let _ = (window, above);
 }
 
 #[cfg(windows)]
@@ -113,20 +129,25 @@ mod taskbar {
         unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok() }
     }
 
+    /// The window to stay right below: the one in the subclass data, or else the taskbar.
+    pub fn target(data: usize) -> Option<HWND> {
+        if data != 0 { Some(HWND(data as *mut core::ffi::c_void)) } else { find() }
+    }
+
     pub unsafe extern "system" fn below_taskbar_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
         _id: usize,
-        _data: usize,
+        data: usize,
     ) -> LRESULT {
         if msg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
             let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
             if (pos.flags & SWP_NOZORDER).0 == 0 {
-                if let Some(tb) = find() {
-                    if tb != hwnd {
-                        pos.hwndInsertAfter = tb; // still in the topmost band, just under the taskbar
+                if let Some(target) = target(data) {
+                    if target != hwnd {
+                        pos.hwndInsertAfter = target; // still in the topmost band, just under it
                     }
                 }
             }
@@ -365,21 +386,53 @@ fn active_work_area(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
+/// Work area (logical px) of the monitor the palette was opened on; it stays there while open.
+static PALETTE_AREA: std::sync::Mutex<Option<(f64, f64, f64, f64)>> = std::sync::Mutex::new(None);
+/// Gap between a bottom palette and the taskbar.
+const PALETTE_BOTTOM_GAP: f64 = 24.0;
+
+/// Where the palette goes for a given height: top center (Spotlight-like) or just above the
+/// taskbar, per `palette.position`.
+fn palette_spot(app: &AppHandle, height: f64) -> (f64, f64) {
+    let area = *PALETTE_AREA.lock().unwrap();
+    let Some((ax, ay, aw, ah)) = area else { return (200.0, 160.0) };
+    let x = ax + (aw - PALETTE_WIDTH) / 2.0;
+    let y = match app.state::<ConfigState>().snapshot().palette.position {
+        crate::config::PalettePosition::Top => ay + ah * 0.18,
+        crate::config::PalettePosition::Bottom => ay + ah - height - PALETTE_BOTTOM_GAP,
+    };
+    (x, y.max(ay))
+}
+
+/// The palette page reports its content height: resize it, growing away from its anchored edge
+/// (downward at the top, upward at the bottom).
+pub fn fit_palette(app: &AppHandle, height: f64) {
+    let Some(palette) = app.get_webview_window(PALETTE) else { return };
+    let _ = palette.set_size(tauri::LogicalSize::new(PALETTE_WIDTH, height));
+    let (x, y) = palette_spot(app, height);
+    let _ = palette.set_position(tauri::LogicalPosition::new(x, y));
+}
+
+/// Current logical height of the palette window (for placing it before the page resizes it).
+fn palette_height(palette: &WebviewWindow) -> f64 {
+    match (palette.inner_size(), palette.scale_factor()) {
+        (Ok(size), Ok(scale)) => size.to_logical::<f64>(scale).height,
+        _ => 120.0,
+    }
+}
+
 /// Open (or focus) the palette.
 pub fn open_palette(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    *PALETTE_AREA.lock().unwrap() = active_work_area(app);
     if let Some(palette) = app.get_webview_window(PALETTE) {
         // Reused (macOS keeps the panel alive): move it to the active screen and reset its UI.
-        if let Some((ax, ay, aw, ah)) = active_work_area(app) {
-            let _ = palette.set_position(tauri::LogicalPosition::new(ax + (aw - PALETTE_WIDTH) / 2.0, ay + ah * 0.18));
-        }
+        let (x, y) = palette_spot(app, palette_height(&palette));
+        let _ = palette.set_position(tauri::LogicalPosition::new(x, y));
         let _ = palette.emit_to(PALETTE, "palette:show", ());
         focus_palette(app, &palette);
         return Ok(palette);
     }
-    let (x, y) = match active_work_area(app) {
-        Some((ax, ay, aw, ah)) => (ax + (aw - PALETTE_WIDTH) / 2.0, ay + ah * 0.18),
-        None => (200.0, 160.0),
-    };
+    let (x, y) = palette_spot(app, 120.0);
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, PALETTE, WebviewUrl::App("palette.html".into()))
         .title("Ask Huohuo")
@@ -506,6 +559,31 @@ fn beside_widget(app: &AppHandle, w: f64, h: f64) -> (f64, f64) {
 }
 
 /// Run `f` (a screen capture) with the palette/detail windows hidden so they are not in the shot.
+/// Leave the widget out of screen captures (it stays visible on screen), Windows 10 2004+.
+fn exclude_widget_from_capture(app: &AppHandle, exclude: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+        let Some(Ok(hwnd)) = app.get_webview_window(MAIN).map(|w| w.hwnd()) else { return false };
+        let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        unsafe { SetWindowDisplayAffinity(HWND(hwnd.0), affinity) }.is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, exclude);
+        false
+    }
+}
+
+/// Put the widget back on top of other always-on-top windows (e.g. the snip overlay), still
+/// right below the taskbar.
+pub fn raise_widget(app: &AppHandle) {
+    if let Some(widget) = app.get_webview_window(MAIN) {
+        stay_below_taskbar(&widget.as_ref().window());
+    }
+}
+
 pub fn with_ui_hidden<T>(app: &AppHandle, f: impl FnOnce() -> T) -> T {
     let hidden: Vec<WebviewWindow> = [PALETTE, DETAIL]
         .iter()
@@ -515,10 +593,17 @@ pub fn with_ui_hidden<T>(app: &AppHandle, f: impl FnOnce() -> T) -> T {
     for w in &hidden {
         let _ = w.hide();
     }
+    // She stays on screen (no flicker) but is left out of our own screenshots.
+    let excluded = exclude_widget_from_capture(app, true);
     if !hidden.is_empty() {
         std::thread::sleep(std::time::Duration::from_millis(200));
+    } else if excluded {
+        std::thread::sleep(std::time::Duration::from_millis(80)); // let DWM apply it
     }
     let out = f();
+    if excluded {
+        exclude_widget_from_capture(app, false);
+    }
     for w in hidden.iter().rev() {
         let _ = w.show();
     }

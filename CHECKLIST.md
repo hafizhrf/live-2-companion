@@ -101,6 +101,11 @@ Eyes ([screen.rs](src-tauri/src/screen.rs), [mcp.rs](src-tauri/src/mcp.rs)):
 - [x] "Active window" skips the companion's own windows and macOS system surfaces (verified: reports VS Code, not Huohuo)
 - [x] MCP bridge: the same binary in `--mcp` mode exposes `capture_screen` + `active_window_info`. Verified over stdio and live: Claude looked at the screen on its own and described an Edge page.
 - [x] Look hotkey `CmdOrCtrl+Shift+L` / palette "Screen" chip attaches a screenshot to the next question (confirmed by user on Windows)
+- [x] Snip (`CmdOrCtrl+Shift+S`, configurable): freeze the monitor under the cursor, drag a rectangle on a fullscreen overlay, the area (full resolution, ≤ 1568 px) is attached and the palette opens for context; Huohuo is excluded from the capture (WDA_EXCLUDEFROMCAPTURE, also for the Screen chip) and stays live and draggable above the overlay; Esc is global while snipping ([snip.rs](src-tauri/src/snip.rs))
+- [x] Ask palette position setting: top (default) or bottom above the taskbar (`palette.position`); it grows away from its anchored edge
+- [x] Voice engine in the repo (`engine/gpt-sovits`, gitignored) and the reference clip bundled (`src-tauri/resources/voice`); paths resolve to defaults
+- [x] Voice setup ([voice_setup.rs](src-tauri/src/voice_setup.rs)): first-run screen (install with folder choice, or no voice for weaker PCs); GPU detection picks the nvidia50 / standard package; resumable download with progress, `tar` / `7zr` extraction, config written, engine started; Settings → Voice to install later, pause/resume (online test: sizes, HTTP 206 resume, 7zr)
+- [x] Roleplay `*actions*`: never spoken (stripped from JP), shown in italics
 - [ ] Optional passive screen watch (interval-based, **off by default**, uses quota)
 
 UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](src/detail/main.ts)):
@@ -126,6 +131,15 @@ UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](s
 ## Easter eggs ([easter.ts](src/easter.ts))
 - [x] Spin the cursor around her head (≥ 2.5 turns in 3 s) → dizzy: white swirl eyes, wobbling head/body, a voiced complaint (no Claude); 25 s cooldown
 - [x] Sleepier the later it gets (from 22:00, deepest 02:00–04:00, awake by 08:00): heavier eyelids, lower brows; nods off now and then when very sleepy and quiet
+- [x] Head pats by rubbing: hand cursor over her head; holding the button and rubbing pats her without moving her (eyes closed, blush, leaning in); 4 strokes → "that tickles", 16 → hides (pillow or flag). A click on her head still opens the palette
+- [x] Body pokes: 3 quick clicks → nervous, 6 → angry; the first click still opens the palette, a quick second one closes it
+- [x] Shaken while dragged (≥ 5 swings in 1.6 s) → dizzy
+- [x] Cursor resting on her face for 4 s → blush, "is there something on my face?" (45 s cooldown)
+- [x] Welcome back after ≥ 10 min without keyboard/mouse (GetLastInputInfo, Rust away-watcher); idle chatter waits 2 min after it
+- [x] Bedtime nudge once per night after 02:00 if the mouse is still moving
+- [x] White "shocked" eyes are always wide open (drowsiness suspended while they show)
+- [x] Pillow ↔ flag never clash: holding the pillow, `scared` hides behind the pillow instead of the flag; while the flag is out (8 s) the pillow is hidden and the pillow hug is skipped
+- [x] Sleepy (drowsiness ≥ 0.6, ~23:00) → she hugs her pillow automatically; back to the user's pillow setting when awake
 
 ---
 

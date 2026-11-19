@@ -209,6 +209,8 @@ export class Rig {
 
   private drowsyTarget = 0;
   private drowsy = 0;
+  /** Suspends drowsiness (e.g. while the white "shocked" eyes are shown). */
+  awake = false;
 
   /** 0 = awake … 1 = very sleepy: heavier eyelids and lower brows, under any mood face. */
   setDrowsiness(level: number): void {
@@ -217,7 +219,8 @@ export class Rig {
 
   private applyDrowsiness(values: Float32Array, dt: number): void {
     this.drowsy += (this.drowsyTarget - this.drowsy) * (1 - Math.exp(-dt / 2)); // drifts slowly
-    const d = this.drowsy;
+    // Wide awake while startled/dizzy: the round white eyes must not be half closed.
+    const d = this.dizzy || this.awake ? 0 : this.drowsy;
     if (d < 0.01) return;
     const set = (id: string, f: (v: number) => number) => {
       const i = this.paramIndex.get(id);

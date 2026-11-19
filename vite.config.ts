@@ -21,12 +21,13 @@ export default defineConfig({
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     // pixi.js + the Live2D runtime are one ~650 kB chunk; it is loaded from disk, not the network.
     chunkSizeWarningLimit: 1000,
-    // Three pages: the widget, the ask palette and the conversation detail window.
+    // Pages: the widget, the ask palette, the conversation window and the snip overlay.
     rolldownOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         palette: fileURLToPath(new URL("./palette.html", import.meta.url)),
         detail: fileURLToPath(new URL("./detail.html", import.meta.url)),
+        snip: fileURLToPath(new URL("./snip.html", import.meta.url)),
       },
     },
   },
