@@ -4,7 +4,7 @@ import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { mountSettings, refreshSettings } from "./settings";
-import { brain, isBusy, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
+import { brain, isBusy, type Approval, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = $<HTMLElement>("log");
@@ -39,6 +39,33 @@ function el(tag: string, cls?: string, text?: string): HTMLElement {
   return node;
 }
 
+/** Pending permission requests and the last version of each entry (to re-render on changes). */
+let approvals: Approval[] = [];
+const entries = new Map<number, Entry>();
+
+function approvalCard(a: Approval): HTMLElement {
+  const card = el("div", "approval");
+  card.append(el("div", "approval-title", `May I use ${a.tool}?`), el("div", "approval-desc", a.description));
+  if (a.detail && a.detail !== a.description) card.append(el("pre", "approval-detail", a.detail));
+  const actions = el("div", "approval-actions");
+  for (const [label, allow] of [["Deny", false], ["Allow", true]] as const) {
+    const b = el("button", allow ? "btn allow" : "btn", label) as HTMLButtonElement;
+    b.onclick = () => {
+      approvals = approvals.filter((x) => x.id !== a.id);
+      rerender(a.entryId);
+      void brain.approve(a.id, allow);
+    };
+    actions.append(b);
+  }
+  card.append(actions);
+  return card;
+}
+
+function rerender(entryId: number | null): void {
+  const entry = entryId !== null ? entries.get(entryId) : undefined;
+  if (entry) upsert(entry);
+}
+
 function renderEntry(entry: Entry): HTMLElement {
   const box = el("div", `msg ${entry.role}`);
   if (entry.role === "user") {
@@ -71,6 +98,7 @@ function renderEntry(entry: Entry): HTMLElement {
     box.append(el("div", "denied", `Not allowed with the current laptop access: ${[...new Set(entry.denied)].join(", ")}`));
   }
   if (entry.error) box.append(el("div", "error", entry.error));
+  approvals.filter((a) => a.entryId === entry.id).forEach((a) => box.append(approvalCard(a)));
   if (!entry.done && !says.length && !entry.detail.trim()) {
     const typing = el("div", "typing");
     typing.append(el("span"), el("span"), el("span"));
@@ -80,6 +108,7 @@ function renderEntry(entry: Entry): HTMLElement {
 }
 
 function upsert(entry: Entry): void {
+  entries.set(entry.id, entry);
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const node = renderEntry(entry);
   const existing = rendered.get(entry.id);
@@ -104,7 +133,10 @@ function applyStatus(next: BrainStatus): void {
   status = next;
   const busy = isBusy(next);
   dot.className = `dot ${busy ? "busy" : next.state === "idle" ? "idle" : ""}`;
-  const mode = next.mode === "deep" ? "Deep" : "Fast";
+  const mode =
+    next.mode === "auto" ? `Auto${next.route ? ` → ${next.route === "deep" ? "Deep" : "Fast"}` : ""}`
+    : next.mode === "deep" ? "Deep"
+    : "Fast";
   stateText.textContent =
     next.state === "tool" ? `${next.label ?? "Working"}…`
     : next.state === "thinking" ? "Thinking…"
@@ -144,9 +176,9 @@ const ICONS = {
 };
 
 const PROFILES: { id: PermissionProfile; name: string; desc: string; icon: keyof typeof ICONS }[] = [
-  { id: "safe", name: "Safe", desc: "Reads files, searches the web, checks basic system info.", icon: "shield" },
+  { id: "safe", name: "Safe", desc: "Reads files and the web on her own; asks you before anything else.", icon: "shield" },
   { id: "assistant", name: "Assistant", desc: "Opens apps, runs commands, edits files. Never deletes.", icon: "spark" },
-  { id: "inherit", name: "My Claude Code settings", desc: "Only what your Claude Code setup allows without asking.", icon: "gear" },
+  { id: "inherit", name: "My Claude Code settings", desc: "Your Claude Code rules; asks you where they would ask.", icon: "gear" },
   { id: "full", name: "Full access", desc: "Runs anything without asking, including deleting.", icon: "bolt" },
 ];
 
@@ -367,10 +399,20 @@ log.addEventListener("click", (e) => {
 
 async function boot(): Promise<void> {
   await brain.on.entry(upsert);
+  await brain.on.approval((a) => {
+    approvals = [...approvals.filter((x) => x.id !== a.id), a];
+    rerender(a.entryId);
+  });
+  await brain.on.approvalDone(({ id }) => {
+    const done = approvals.find((x) => x.id === id);
+    approvals = approvals.filter((x) => x.id !== id);
+    if (done) rerender(done.entryId);
+  });
   await brain.on.status(applyStatus);
   await brain.on.reset(clearLog);
   await brain.on.attachment(({ thumb: t }) => showAttachment(t));
   const snapshot = await brain.snapshot();
+  approvals = snapshot.approvals;
   snapshot.entries.forEach(upsert);
   applyStatus(snapshot.status);
   showAttachment(snapshot.attachment);

@@ -192,6 +192,30 @@ export class Stage {
     }
   }
 
+  /** Eye center (window CSS px) and the "near her head" radius, for gesture detection. */
+  get headArea(): { x: number; y: number; radius: number } {
+    return { ...this.head, radius: this.lookRadius };
+  }
+
+  /** Easter egg: spun around until dizzy — white swirl eyes and a wobbly head. */
+  dizzy(seconds = 4.2): void {
+    window.clearTimeout(this.moodTimer);
+    void this.model.expression("white eyes");
+    this.rig.setFace({ ParamBrowLAngle: 0.9, ParamBrowRAngle: 0.9, ParamMouthForm: -0.6, Param116: 0.8 });
+    this.rig.startDizzy(seconds);
+    this.moodTimer = window.setTimeout(() => this.clearMood(), seconds * 1000 + 300);
+  }
+
+  /** 0 = awake … 1 = very sleepy (late at night). */
+  setDrowsiness(level: number): void {
+    this.rig.setDrowsiness(level);
+  }
+
+  /** Nod off for a moment (the dozing motion). */
+  doze(): void {
+    void this.model.motion("keshui", 0, MotionPriority.NORMAL);
+  }
+
   setMaxFps(fps: number): void {
     PIXI.Ticker.shared.maxFPS = fps;
   }

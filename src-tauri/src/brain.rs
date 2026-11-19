@@ -139,6 +139,8 @@ pub struct Status {
     pub permissions: PermissionProfile,
     /// A spontaneous remark (idle chatter) is being written: no "Thinking" pill or motion.
     pub quiet: bool,
+    /// Auto mode: the model the last message was routed to.
+    pub route: Option<BrainMode>,
 }
 
 #[derive(Serialize)]
@@ -147,7 +149,29 @@ pub struct Snapshot {
     entries: Vec<Entry>,
     status: Status,
     attachment: Option<String>,
+    approvals: Vec<Approval>,
 }
+
+/// Claude asks before using a tool the laptop access does not pre-approve. Shown as a card in
+/// the widget and the conversation window; answered with `brain_approve`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    /// The CLI's control request id.
+    pub id: String,
+    pub tool: String,
+    /// What Claude says it wants to do ("Create notes.txt in Documents").
+    pub description: String,
+    /// The exact command / path / URL.
+    pub detail: String,
+    /// The assistant entry it belongs to.
+    pub entry_id: Option<u64>,
+    #[serde(skip)]
+    input: Value,
+}
+
+/// Unanswered requests are denied after this long.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
 struct Attachment {
     jpeg_b64: String,
@@ -169,6 +193,10 @@ struct Inner {
     last_activity: Option<Instant>,
     /// The current turn is a hidden prompt (idle remark).
     quiet: bool,
+    /// Auto mode: which model the running process is currently set to.
+    routed: Option<BrainMode>,
+    /// Permission requests waiting for the user.
+    approvals: Vec<Approval>,
     entries: Vec<Entry>,
     next_id: u64,
     current: Option<u64>,
@@ -202,7 +230,77 @@ impl Brain {
             entries: inner.entries.clone(),
             status: status(app, &inner),
             attachment: inner.attachment.as_ref().map(|a| a.thumb_b64.clone()),
+            approvals: inner.approvals.clone(),
         }
+    }
+
+    /// Answer a permission request (from the widget card or the conversation window).
+    pub fn approve(&self, app: &AppHandle, id: &str, allow: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        let reason = if allow { "" } else { "The user declined this. Do not retry it or try another way; ask what they would like instead." };
+        self.answer_locked(app, &mut inner, id, allow, reason);
+        let st = status(app, &inner);
+        drop(inner);
+        let _ = app.emit("brain:status", &st);
+    }
+
+    fn answer_locked(&self, app: &AppHandle, inner: &mut Inner, id: &str, allow: bool, reason: &str) {
+        let Some(pos) = inner.approvals.iter().position(|a| a.id == id) else { return };
+        let approval = inner.approvals.remove(pos);
+        let response = if allow {
+            json!({ "behavior": "allow", "updatedInput": approval.input })
+        } else {
+            json!({ "behavior": "deny", "message": reason })
+        };
+        let line = json!({ "type": "control_response",
+                           "response": { "subtype": "success", "request_id": approval.id, "response": response } });
+        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
+            let _ = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
+        }
+        if inner.approvals.is_empty() && inner.busy {
+            inner.state = "thinking";
+            inner.label = None;
+        }
+        let _ = app.emit("brain:approval-done", json!({ "id": id, "allowed": allow }));
+    }
+
+    fn on_permission_request(&self, app: &AppHandle, inner: &mut Inner, msg: &Value) {
+        let id = msg["request_id"].as_str().unwrap_or_default().to_string();
+        let req = &msg["request"];
+        let tool = req["display_name"].as_str().or(req["tool_name"].as_str()).unwrap_or("a tool").to_string();
+        let input = req["input"].clone();
+        let detail = ["command", "file_path", "path", "url", "pattern", "query"]
+            .iter()
+            .find_map(|k| input[*k].as_str().map(str::to_string))
+            .unwrap_or_else(|| input.to_string());
+        let detail: String = if detail.chars().count() > 400 { detail.chars().take(400).chain("…".chars()).collect() } else { detail };
+        let description = req["description"]
+            .as_str()
+            .or(input["description"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| describe_tool(&tool, &input));
+        let approval = Approval { id: id.clone(), tool, description, detail, entry_id: inner.current, input };
+        inner.approvals.push(approval.clone());
+        if inner.quiet {
+            // Idle chatter never gets to use tools.
+            self.answer_locked(app, inner, &id, false, "Not now: this was a spontaneous remark, no tools.");
+            return;
+        }
+        inner.state = "tool";
+        inner.label = Some("Waiting for your OK".into());
+        let _ = app.emit("brain:approval", &approval);
+        let _ = app.emit("brain:status", status(app, inner));
+
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(APPROVAL_TIMEOUT);
+            let brain = app.state::<Brain>();
+            let mut inner = brain.inner.lock().unwrap();
+            if inner.approvals.iter().any(|a| a.id == id) {
+                brain.answer_locked(&app, &mut inner, &id, false, "The user did not answer in time. Do not retry; say they can ask again.");
+                let _ = app.emit("brain:status", status(&app, &inner));
+            }
+        });
     }
 
     pub fn send(&self, app: &AppHandle, text: String) -> Result<(), String> {
@@ -255,6 +353,36 @@ impl Brain {
         inner.parser.reset();
         inner.text_blocks.clear();
         inner.tool_slots.clear();
+        // Auto mode: switch the model inside the session when this message needs the other one
+        // (no restart). Idle remarks always use the fast model.
+        let mut route_lines = Vec::new();
+        let cfg = app.state::<ConfigState>().snapshot().brain;
+        if cfg.mode == BrainMode::Auto {
+            let want = if hidden {
+                BrainMode::Fast
+            } else {
+                crate::route::route(&text, attachment.is_some())
+            };
+            if inner.routed != Some(want) {
+                let (model, effort) = match want {
+                    BrainMode::Deep => (&cfg.deep_model, &cfg.deep_effort),
+                    _ => (&cfg.fast_model, &cfg.fast_effort),
+                };
+                route_lines.push(
+                    json!({ "type": "control_request", "request_id": format!("route-{}", inner.next_id),
+                            "request": { "subtype": "set_model", "model": model } })
+                    .to_string(),
+                );
+                // Best effort: the CLI has no set_effort control; this flag setting is accepted.
+                let effort = if effort.is_empty() { Value::Null } else { json!(effort) };
+                route_lines.push(
+                    json!({ "type": "control_request", "request_id": format!("effort-{}", inner.next_id),
+                            "request": { "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } } })
+                    .to_string(),
+                );
+                inner.routed = Some(want);
+            }
+        }
         inner.busy = true;
         inner.quiet = hidden;
         inner.state = "thinking";
@@ -278,9 +406,14 @@ impl Brain {
             ]),
             None => json!(text),
         };
-        let line = json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string();
+        let mut lines = route_lines;
+        lines.push(json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string());
         let written = match self.stdin.lock().unwrap().as_mut() {
-            Some(stdin) => writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| e.to_string()),
+            Some(stdin) => lines
+                .iter()
+                .try_for_each(|line| writeln!(stdin, "{line}"))
+                .and_then(|_| stdin.flush())
+                .map_err(|e| e.to_string()),
             None => Err("Claude is not running".into()),
         };
         if let Err(e) = written {
@@ -403,6 +536,7 @@ impl Brain {
         let stderr = child.stderr.take().expect("piped stderr");
         *self.stdin.lock().unwrap() = child.stdin.take();
         inner.proc = Some(Proc { child });
+        inner.routed = (cfg.mode == BrainMode::Auto).then_some(BrainMode::Fast);
         self.stderr_tail.lock().unwrap().clear();
         eprintln!("[brain] started {} ({:?}, {:?})", exe.display(), cfg.mode, cfg.permissions);
 
@@ -435,6 +569,9 @@ impl Brain {
 
     fn kill_locked(&self, app: &AppHandle, inner: &mut Inner, reason: &str) {
         inner.generation += 1;
+        for approval in std::mem::take(&mut inner.approvals) {
+            let _ = app.emit("brain:approval-done", json!({ "id": approval.id, "allowed": false }));
+        }
         *self.stdin.lock().unwrap() = None;
         if let Some(mut proc) = inner.proc.take() {
             let _ = proc.child.kill();
@@ -541,6 +678,15 @@ impl Brain {
                 }
             }
             Some("result") => self.on_result(app, &mut inner, &msg),
+            Some("control_request") if msg["request"]["subtype"] == "can_use_tool" => {
+                self.on_permission_request(app, &mut inner, &msg)
+            }
+            Some("control_cancel_request") => {
+                if let Some(id) = msg["request_id"].as_str() {
+                    inner.approvals.retain(|a| a.id != id);
+                    let _ = app.emit("brain:approval-done", json!({ "id": id, "allowed": false }));
+                }
+            }
             _ => {}
         }
     }
@@ -684,6 +830,7 @@ fn status(app: &AppHandle, inner: &Inner) -> Status {
         mode: cfg.mode,
         permissions: cfg.permissions,
         quiet: inner.quiet,
+        route: if cfg.mode == BrainMode::Auto { inner.routed } else { None },
     }
 }
 
@@ -709,13 +856,22 @@ fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> 
     let (model, effort) = match cfg.mode {
         BrainMode::Fast => (&cfg.fast_model, &cfg.fast_effort),
         BrainMode::Deep => (&cfg.deep_model, &cfg.deep_effort),
+        // Auto starts on the fast model with the default effort; messages switch it as needed.
+        BrainMode::Auto => (&cfg.fast_model, &String::new()),
     };
     let mut args: Vec<String> = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--include-partial-messages", "--permission-prompts", "none",
+        "--include-partial-messages",
     ]
     .map(String::from)
     .to_vec();
+    // Anything the profile does not pre-approve is asked over stream-json (`can_use_tool`) and
+    // shown as Allow / Deny; deny rules still refuse without asking.
+    if cfg.ask_permission {
+        args.extend(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"].map(String::from));
+    } else {
+        args.extend(["--permission-prompts", "none"].map(String::from));
+    }
     args.extend(["--model".into(), model.clone()]);
     if !effort.is_empty() {
         args.extend(["--effort".into(), effort.clone()]);
@@ -881,12 +1037,12 @@ mod tests {
 
     #[test]
     fn safe_args_restrict_and_resume() {
-        let cfg = BrainCfg { session_id: Some("abc".into()), add_dirs: vec!["/tmp/x".into()], ..Default::default() };
+        let cfg = BrainCfg { mode: BrainMode::Fast, session_id: Some("abc".into()), add_dirs: vec!["/tmp/x".into()], ..Default::default() };
         let args = build_args(&cfg, Path::new("/p.md"), Path::new("/m.json"));
         let joined = args.join(" ");
         assert!(joined.contains("--model haiku --effort low"));
         assert!(joined.contains("--restricted --tools Read,Glob,Grep,WebSearch,WebFetch,Bash"));
-        assert!(joined.contains("--permission-prompts none"));
+        assert!(joined.contains("--permission-prompts host --permission-prompt-tool stdio"));
         assert!(joined.contains("mcp__companion__capture_screen"));
         assert!(joined.contains("--add-dir /tmp/x"));
         assert!(joined.ends_with("--resume abc"));

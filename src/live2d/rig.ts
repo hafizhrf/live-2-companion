@@ -198,9 +198,68 @@ export class Rig {
 
     const { values } = this.raw.parameters;
     this.applyAttention(values, dt);
+    this.applyDrowsiness(values, dt);
     this.applyFace(values, dt);
+    this.applyDizzy(values, dt);
     this.applyMouth(values);
     for (const [i, value] of this.forced) values[i] = value;
+  }
+
+  // ---------------------------------------------------------------- drowsiness (late at night)
+
+  private drowsyTarget = 0;
+  private drowsy = 0;
+
+  /** 0 = awake … 1 = very sleepy: heavier eyelids and lower brows, under any mood face. */
+  setDrowsiness(level: number): void {
+    this.drowsyTarget = Math.min(Math.max(level, 0), 1);
+  }
+
+  private applyDrowsiness(values: Float32Array, dt: number): void {
+    this.drowsy += (this.drowsyTarget - this.drowsy) * (1 - Math.exp(-dt / 2)); // drifts slowly
+    const d = this.drowsy;
+    if (d < 0.01) return;
+    const set = (id: string, f: (v: number) => number) => {
+      const i = this.paramIndex.get(id);
+      if (i !== undefined) values[i] = f(values[i]);
+    };
+    set("ParamEyeLOpen", (v) => v * (1 - 0.5 * d)); // multiplicative: blinking still works
+    set("ParamEyeROpen", (v) => v * (1 - 0.5 * d));
+    set("ParamBrowLY", (v) => v - 0.4 * d);
+    set("ParamBrowRY", (v) => v - 0.4 * d);
+    set("ParamMouthForm", (v) => v - 0.15 * d);
+  }
+
+  // ---------------------------------------------------------------- dizzy (spun around)
+
+  private dizzy: { t: number; duration: number } | null = null;
+
+  /** Head and body sway in circles, fading out over `seconds`. */
+  startDizzy(seconds: number): void {
+    this.dizzy = { t: 0, duration: seconds };
+  }
+
+  private applyDizzy(values: Float32Array, dt: number): void {
+    if (!this.dizzy) return;
+    const d = this.dizzy;
+    d.t += dt;
+    if (d.t >= d.duration) {
+      this.dizzy = null;
+      return;
+    }
+    const p = d.t / d.duration;
+    // Quick ease-in, long fade-out.
+    const amp = Math.min(p / 0.08, 1) * Math.pow(1 - p, 1.4);
+    const a = d.t * Math.PI * 2 * 1.1;
+    const add = (id: string, v: number) => {
+      const i = this.paramIndex.get(id);
+      if (i !== undefined) values[i] += v * amp;
+    };
+    add("ParamAngleX", 20 * Math.cos(a));
+    add("ParamAngleZ", 14 * Math.sin(a));
+    add("ParamAngleY", 7 * Math.sin(2 * a));
+    add("ParamBodyAngleX", 6 * Math.cos(a));
+    add("ParamBodyAngleZ", 6 * Math.sin(a));
   }
 
   // ---------------------------------------------------------------- lip-sync

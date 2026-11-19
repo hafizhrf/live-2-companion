@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type BrainMode = "fast" | "deep";
+export type BrainMode = "fast" | "deep" | "auto";
 export type PermissionProfile = "safe" | "assistant" | "inherit" | "full";
 
 export interface Say {
@@ -31,12 +31,24 @@ export interface BrainStatus {
   permissions: PermissionProfile;
   /** A spontaneous remark (idle chatter) is being written: no visible "thinking". */
   quiet: boolean;
+  /** Auto mode: the model the last message was routed to. */
+  route: "fast" | "deep" | null;
+}
+
+/** Claude asks before using a tool the laptop access does not pre-approve. */
+export interface Approval {
+  id: string;
+  tool: string;
+  description: string;
+  detail: string;
+  entryId: number | null;
 }
 
 export interface Snapshot {
   entries: Entry[];
   status: BrainStatus;
   attachment: string | null;
+  approvals: Approval[];
 }
 
 const on = <T>(event: string) => (cb: (payload: T) => void): Promise<UnlistenFn> =>
@@ -50,6 +62,7 @@ export const brain = {
   setMode: (mode: BrainMode) => invoke<void>("brain_set_mode", { mode }),
   setPermissions: (permissions: PermissionProfile) => invoke<void>("brain_set_permissions", { permissions }),
   newChat: () => invoke<void>("brain_new_chat"),
+  approve: (id: string, allow: boolean) => invoke<void>("brain_approve", { id, allow }),
   stop: () => invoke<void>("brain_stop"),
   togglePalette: () => invoke<void>("toggle_palette"),
   closePalette: () => invoke<void>("close_palette"),
@@ -64,6 +77,8 @@ export const brain = {
     attachment: on<{ thumb: string | null }>("brain:attachment"),
     reset: on<null>("brain:reset"),
     notice: on<{ text: string }>("brain:notice"),
+    approval: on<Approval>("brain:approval"),
+    approvalDone: on<{ id: string; allowed: boolean }>("brain:approval-done"),
   },
 };
 

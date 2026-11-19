@@ -237,3 +237,86 @@ canvas#stage {
   font: 12px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   white-space: pre-wrap;
 }
+
+/* ---------------------------------------------------------------- "May I…?" card */
+
+/* Same anchor, look and pop-in as the speech bubble; takes its place while shown. */
+.bubble.ask {
+  padding: 0.85em 1em 0.8em;
+}
+
+.bubble.ask.show {
+  pointer-events: auto;
+}
+
+body.asking #bubble {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.ask-title {
+  font-weight: 600;
+  color: var(--teal);
+}
+
+.ask-desc {
+  margin-top: 0.15em;
+}
+
+.ask-detail {
+  margin: 0.5em 0 0;
+  padding: 0.45em 0.6em;
+  max-height: 5.2em;
+  overflow: auto;
+  border-radius: 0.6em;
+  background: #f2f5f7;
+  color: #3b4452;
+  font: 0.8em/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.ask-detail[hidden] {
+  display: none;
+}
+
+.ask-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.45em;
+  margin-top: 0.65em;
+}
+
+.ask-actions button {
+  padding: 0.3em 0.95em;
+  border-radius: 999px;
+  border: 1.5px solid #d6dce2;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.ask-actions button:hover {
+  background: #f2f5f7;
+}
+
+.ask-actions button:active {
+  transform: scale(0.95);
+}
+
+.ask-actions .ask-allow {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: #fff;
+}
+
+.ask-actions .ask-allow:hover {
+  background: #188a7d;
+}
+
+body.asking .pill {
+  opacity: 0;
+}

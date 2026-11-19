@@ -6,6 +6,7 @@ mod hibernate;
 mod idle;
 mod mcp;
 mod protocol;
+mod route;
 mod screen;
 mod settings;
 mod speech;
@@ -196,6 +197,11 @@ async fn brain_set_mode(app: AppHandle, mode: BrainMode) {
 #[tauri::command]
 async fn brain_set_permissions(app: AppHandle, permissions: PermissionProfile) {
     app.state::<Brain>().set_permissions(&app, permissions);
+}
+
+#[tauri::command]
+async fn brain_approve(app: AppHandle, id: String, allow: bool) {
+    app.state::<Brain>().approve(&app, &id, allow);
 }
 
 #[tauri::command]
@@ -405,6 +411,7 @@ pub fn run() {
             brain_set_mode,
             brain_set_permissions,
             brain_new_chat,
+            brain_approve,
             brain_stop,
             toggle_palette,
             close_palette,

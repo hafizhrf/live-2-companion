@@ -64,7 +64,7 @@ pub async fn settings_update(app: AppHandle, patch: Value) -> Result<SettingsVie
     }
     if changed(|c| {
         let b = &c.brain;
-        json!([b.mode, b.fast_model, b.fast_effort, b.deep_model, b.deep_effort, b.permissions, b.add_dirs, b.claude_path])
+        json!([b.mode, b.fast_model, b.fast_effort, b.deep_model, b.deep_effort, b.permissions, b.add_dirs, b.claude_path, b.ask_permission])
     }) {
         app.state::<Brain>().restart_for_new_settings(&app);
     }

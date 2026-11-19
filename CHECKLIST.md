@@ -94,7 +94,7 @@ Brain ([brain.rs](src-tauri/src/brain.rs), [protocol.rs](src-tauri/src/protocol.
 - [x] Switching the permission profile in the conversation window (confirmed by user on Windows)
 - [x] Fast / Deep manual toggle (haiku · low effort vs opus), applied with a `--resume` respawn
 - [x] Deep mode answer check (confirmed by user on Windows)
-- [ ] Automatic Fast/Deep routing (keyword heuristic)
+- [x] Auto mode (default): per-message Fast/Deep routing (keyword heuristic, EN + ID, route.rs), switching the model inside the session with `set_model` (no restart, verified on the CLI); status shows "Auto → Deep"
 
 Eyes ([screen.rs](src-tauri/src/screen.rs), [mcp.rs](src-tauri/src/mcp.rs)):
 - [x] Screen capture with `xcap`: monitor of the user's active window, ≤ 1568 px, JPEG in memory only (never on disk)
@@ -114,7 +114,7 @@ UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](s
 - [x] Palette and conversation window on Windows (regular windows there) (confirmed by user on Windows)
 
 ## Phase 4 — Polish (stretch)
-- [ ] Interactive permission approval bubble (`--permission-prompt-tool` via the MCP bridge)
+- [x] Permission approval: `--permission-prompts host --permission-prompt-tool stdio`; `can_use_tool` requests become an Allow / Deny card above her head and in the conversation window (verified allow + deny on the CLI); auto-deny after 2 min; deny rules still refuse without asking
 - [x] Settings tab in the conversation window (gear): general, Gaming Mode lists, Claude models/effort/folders, voice (volume, speed, response speed, engine + reference, test), appearance (size, FPS, pillow), shortcut recorder, start with Windows; saves on change and applies live
 - [x] Start with Windows (HKCU Run key; installed app only)
 - [x] Multi-monitor support: remembers the monitor + position relative to it (physical px, mixed scaling), falls back to the primary monitor, Reset position uses the current monitor; bubble/pill/resize clamp to the visible area
@@ -122,6 +122,10 @@ UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](s
 - [x] Windows installer: per-user NSIS setup (`tauri.windows.conf.json`)
 - [x] Tray shows hibernation: grey icon with a moon badge, tooltip with the reason
 - [x] Minimal icons: teal talisman mark on white (app + tray)
+
+## Easter eggs ([easter.ts](src/easter.ts))
+- [x] Spin the cursor around her head (≥ 2.5 turns in 3 s) → dizzy: white swirl eyes, wobbling head/body, a voiced complaint (no Claude); 25 s cooldown
+- [x] Sleepier the later it gets (from 22:00, deepest 02:00–04:00, awake by 08:00): heavier eyelids, lower brows; nods off now and then when very sleepy and quiet
 
 ---
 

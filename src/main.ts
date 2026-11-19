@@ -10,6 +10,8 @@ import { attachDragAndClick } from "./interaction/drag";
 import { attachWheelResize, resetSize, resizeBy } from "./interaction/resize";
 import { brain, type BrainStatus } from "./brain";
 import { Bubble } from "./bubble";
+import { ApprovalCard } from "./approval";
+import { DIZZY_LINES, SpinDetector, pick, startSleepiness } from "./easter";
 import { Voice, tts } from "./voice";
 
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
@@ -90,7 +92,7 @@ async function buildContextMenu(stage: Stage, settings: WidgetSettings, voice: V
 }
 
 /** Brain → widget: moods drive expressions/motions, spoken lines are voiced + subtitled. */
-async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble: Bubble; voice: Voice }> {
+async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble: Bubble; voice: Voice; ask: ApprovalCard }> {
   const bubble = new Bubble(
     document.getElementById("bubble") as HTMLElement,
     document.getElementById("pill") as HTMLElement,
@@ -109,7 +111,16 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble
       bubble.place(stage.headTop);
     });
   });
-  tester.extraHit = (x, y) => bubble.hits(x, y);
+  const ask = new ApprovalCard(document.getElementById("ask") as HTMLElement);
+  tester.extraHit = (x, y) => bubble.hits(x, y) || ask.hits(x, y);
+  // Asking for permission: the card takes the bubble's place, she looks at you, a bit nervous.
+  ask.onShowChange = (shown) => {
+    document.body.classList.toggle("asking", shown);
+    stage.setLookAtViewer(shown);
+    if (shown) stage.playMood("nervous", 0);
+    else stage.clearMood();
+  };
+  await ask.start();
   let lastState: BrainStatus["state"] = "offline";
   const voice = await Voice.create(bubble);
   stage.setMouthSource(() => voice.mouthOpen());
@@ -148,7 +159,7 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble
   const snapshot = await brain.snapshot();
   bubble.status(snapshot.status);
   lastState = snapshot.status.state;
-  return { bubble, voice };
+  return { bubble, voice, ask };
 }
 
 async function boot(): Promise<void> {
@@ -181,10 +192,14 @@ async function boot(): Promise<void> {
   // Eyes follow the cursor, except while she talks: then she looks at the user.
   let talking = false;
   let cursor: { x: number; y: number } | null = null;
+  // Easter egg: circle the cursor around her head and she gets dizzy (wired up below).
+  let onSpin = () => {};
+  const spinner = new SpinDetector(() => onSpin());
   await ipc.onCursor(({ x, y }) => {
     tester.request(x, y);
     cursor = { x, y };
     if (!talking) stage.lookAt(x, y);
+    spinner.feed(x, y, stage.headArea);
   });
 
   // Click her: a little reaction + open/close the ask palette.
@@ -195,7 +210,19 @@ async function boot(): Promise<void> {
 
   attachWheelResize(canvas);
 
-  const { bubble, voice } = await wireBrain(stage, tester);
+  const { bubble, voice, ask } = await wireBrain(stage, tester);
+
+  onSpin = () => {
+    if (talking || ask.showing) return; // not while she is answering or asking
+    stage.dizzy();
+    voice.speak(pick(DIZZY_LINES));
+  };
+  // Easter egg: sleepier the later it gets; nods off now and then deep in the night.
+  startSleepiness({
+    setDrowsiness: (level) => stage.setDrowsiness(level),
+    doze: () => stage.doze(),
+    busy: () => talking || ask.showing,
+  });
 
   // Settings tab: render options apply live; "Test voice" speaks a sample line.
   await listen<{ maxFps: number; props: Record<string, boolean> }>("widget:render", ({ payload }) => {

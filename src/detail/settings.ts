@@ -17,6 +17,7 @@ interface Config {
     deepEffort: string;
     addDirs: string[];
     idleTimeoutMins: number;
+    askPermission: boolean;
   };
   tts: {
     enabled: boolean;
@@ -156,6 +157,13 @@ const SECTIONS: Section[] = [
         set: (v) => ({ brain: { deepModel: v.trim() || "opus" } }),
       },
       { kind: "choice", label: "Deep effort", options: EFFORTS, get: (c) => c.brain.deepEffort, set: (v) => ({ brain: { deepEffort: v } }) },
+      {
+        kind: "toggle",
+        label: "Ask before blocked actions",
+        desc: "Shows Allow / Deny for anything your laptop access does not cover. Off: she just can't. Deleting stays blocked either way in Assistant.",
+        get: (c) => c.brain.askPermission,
+        set: (v) => ({ brain: { askPermission: v } }),
+      },
       {
         kind: "list",
         label: "Extra folders",

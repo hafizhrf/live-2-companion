@@ -24,7 +24,7 @@ pub fn spawn(app: AppHandle) {
             loop {
                 std::thread::sleep(Duration::from_secs(30));
                 let cfg = app.state::<ConfigState>().snapshot();
-                if !cfg.idle.enabled || cfg.brain.mode != BrainMode::Fast {
+                if !cfg.idle.enabled || cfg.brain.mode == BrainMode::Deep {
                     continue;
                 }
                 if app.state::<Hibernation>().mode() != Mode::Active {

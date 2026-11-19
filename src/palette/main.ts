@@ -123,7 +123,7 @@ $<HTMLButtonElement>("history").addEventListener("click", async () => {
 });
 document.querySelectorAll<HTMLButtonElement>("#mode button").forEach((button) =>
   button.addEventListener("click", () => {
-    void brain.setMode(button.dataset.mode as "fast" | "deep");
+    void brain.setMode(button.dataset.mode as "fast" | "deep" | "auto");
     input.focus();
   }),
 );

@@ -59,6 +59,8 @@ pub enum BrainMode {
     Fast,
     /// Code analysis, debugging, complex questions.
     Deep,
+    /// Pick Fast or Deep per message (route.rs), switching the model inside the session.
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,12 +94,15 @@ pub struct BrainCfg {
     pub session_id: Option<String>,
     /// Stop the idle Claude process after this many minutes (it resumes on the next message).
     pub idle_timeout_mins: u64,
+    /// Ask the user (Allow / Deny card) for anything the profile does not pre-approve, instead
+    /// of refusing it.
+    pub ask_permission: bool,
 }
 
 impl Default for BrainCfg {
     fn default() -> Self {
         Self {
-            mode: BrainMode::Fast,
+            mode: BrainMode::Auto,
             fast_model: "haiku".into(),
             fast_effort: "low".into(),
             deep_model: "opus".into(),
@@ -107,6 +112,7 @@ impl Default for BrainCfg {
             claude_path: None,
             session_id: None,
             idle_timeout_mins: 15,
+            ask_permission: true,
         }
     }
 }
