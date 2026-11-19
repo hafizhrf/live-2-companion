@@ -3,6 +3,7 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { mountSettings, refreshSettings } from "./settings";
 import { brain, isBusy, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -312,6 +313,30 @@ document.querySelectorAll<HTMLButtonElement>("#mode button").forEach((button) =>
   }),
 );
 
+// ---------------------------------------------------------------- chat / settings views
+
+const gear = $<HTMLButtonElement>("gear");
+const settingsPane = $<HTMLElement>("settings");
+let settingsMounted = false;
+
+async function showSettings(on: boolean): Promise<void> {
+  document.body.classList.toggle("settings-view", on);
+  gear.setAttribute("aria-pressed", String(on));
+  gear.title = on ? "Back to chat" : "Settings";
+  settingsPane.hidden = !on;
+  if (on) {
+    if (!settingsMounted) {
+      settingsMounted = true;
+      await mountSettings(settingsPane);
+    } else {
+      await refreshSettings();
+    }
+  } else {
+    input.focus();
+  }
+}
+gear.addEventListener("click", () => void showSettings(settingsPane.hidden));
+
 $<HTMLButtonElement>("new").addEventListener("click", () => {
   void brain.newChat();
   input.focus();
@@ -320,6 +345,9 @@ window.addEventListener("keydown", (e) => {
   // Esc closes the window, unless it is clearing a draft or closing the menu.
   if (e.key !== "Escape" || capturing) return;
   if (!accessMenu.hidden) openMenu(false);
+  else if (!settingsPane.hidden) {
+    if (!settingsPane.contains(document.activeElement) || document.activeElement === document.body) void showSettings(false);
+  }
   else if (document.activeElement === input && input.value) {
     input.value = "";
     autosize();

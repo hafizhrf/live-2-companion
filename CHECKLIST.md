@@ -115,11 +115,13 @@ UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](s
 
 ## Phase 4 — Polish (stretch)
 - [ ] Interactive permission approval bubble (`--permission-prompt-tool` via the MCP bridge)
-- [ ] Settings window (hotkeys, game list, permission profile, voice, FPS)
-- [ ] Autostart on login
-- [ ] Multi-monitor support (remember the monitor, clamp to visible area)
-- [ ] Opt-in proactive idle remarks
-- [ ] Windows installer (`pnpm tauri build`)
+- [x] Settings tab in the conversation window (gear): general, Gaming Mode lists, Claude models/effort/folders, voice (volume, speed, response speed, engine + reference, test), appearance (size, FPS, pillow), shortcut recorder, start with Windows; saves on change and applies live
+- [x] Start with Windows (HKCU Run key; installed app only)
+- [x] Multi-monitor support: remembers the monitor + position relative to it (physical px, mixed scaling), falls back to the primary monitor, Reset position uses the current monitor; bubble/pill/resize clamp to the visible area
+- [x] Idle chatter: one short line after 5 min of quiet (configurable) while the user is at the PC (time + active window title, Fast mode, no tools); hidden prompt; tray toggle
+- [x] Windows installer: per-user NSIS setup (`tauri.windows.conf.json`)
+- [x] Tray shows hibernation: grey icon with a moon badge, tooltip with the reason
+- [x] Minimal icons: teal talisman mark on white (app + tray)
 
 ---
 

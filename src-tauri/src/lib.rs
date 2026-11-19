@@ -3,9 +3,11 @@ mod clickthrough;
 mod config;
 mod gamedetect;
 mod hibernate;
+mod idle;
 mod mcp;
 mod protocol;
 mod screen;
+mod settings;
 mod speech;
 mod tray;
 mod tts;
@@ -108,16 +110,16 @@ async fn brain_send(app: AppHandle, text: String) -> Result<(), String> {
 
 // ---------------------------------------------------------------- voice
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TtsSettings {
+pub(crate) struct TtsSettings {
     /// A voice is configured (otherwise: silent subtitles).
     available: bool,
     volume: f64,
     muted: bool,
 }
 
-fn tts_settings_of(cfg: &Config) -> TtsSettings {
+pub(crate) fn tts_settings_of(cfg: &Config) -> TtsSettings {
     TtsSettings { available: Tts::configured(&cfg.tts), volume: cfg.tts.volume, muted: cfg.tts.muted }
 }
 
@@ -231,7 +233,7 @@ pub fn quit(app: &AppHandle) {
     app.state::<Brain>().stop(app);
     app.state::<Tts>().stop();
     if let Some(w) = app.get_webview_window(window::MAIN) {
-        window::remember_position(app, &w);
+        window::remember_position(app, &w.as_ref().window());
     }
     app.state::<ConfigState>().flush();
     app.exit(0);
@@ -254,18 +256,23 @@ fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 3] {
     ]
 }
 
-fn register_hotkeys(app: &AppHandle) {
+/// Register the configured global shortcuts; returns a message per one that failed (e.g. taken
+/// by another app).
+pub(crate) fn register_hotkeys(app: &AppHandle) -> Vec<String> {
     let cfg = app.state::<ConfigState>().snapshot();
+    let mut errors = Vec::new();
     for (_, accelerator) in hotkeys(&cfg) {
         match accelerator.parse::<Shortcut>() {
             Ok(shortcut) => {
                 if let Err(e) = app.global_shortcut().register(shortcut) {
-                    eprintln!("[hotkey] could not register {accelerator}: {e}");
+                    errors.push(format!("Could not register {accelerator} (another app may use it): {e}"));
                 }
             }
-            Err(e) => eprintln!("[hotkey] invalid shortcut {accelerator:?}: {e}"),
+            Err(e) => errors.push(format!("Invalid shortcut {accelerator:?}: {e}")),
         }
     }
+    errors.iter().for_each(|e| eprintln!("[hotkey] {e}"));
+    errors
 }
 
 fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
@@ -348,8 +355,9 @@ pub fn run() {
 
             tray::create(&handle)?;
             window::create(&handle)?;
-            register_hotkeys(&handle);
+            let _ = register_hotkeys(&handle);
             clickthrough::spawn(handle.clone());
+            idle::spawn(handle.clone());
             gamedetect::spawn(handle);
             Ok(())
         })
@@ -368,13 +376,7 @@ pub fn run() {
                 }
                 WindowEvent::Moved(pos) => {
                     window.app_handle().state::<Geometry>().moved(*pos);
-                    if let Ok(scale) = window.scale_factor() {
-                        let logical = pos.to_logical::<f64>(scale);
-                        window.app_handle().state::<ConfigState>().update(|c| {
-                            c.window.x = Some(logical.x);
-                            c.window.y = Some(logical.y);
-                        });
-                    }
+                    window::remember_position(window.app_handle(), window);
                 }
                 _ => {}
             }
@@ -391,6 +393,11 @@ pub fn run() {
             brain_send,
             tts_settings,
             tts_stream,
+            settings::settings_get,
+            settings::settings_update,
+            settings::settings_set_autostart,
+            settings::settings_open,
+            settings::voice_test,
             tts_cancel,
             tts_set,
             brain_attach_screen,

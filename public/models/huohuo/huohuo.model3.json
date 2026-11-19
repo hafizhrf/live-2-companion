@@ -1,0 +1,115 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "huohuo.moc3",
+    "Textures": [
+      "textures/texture_00.png",
+      "textures/texture_01.png",
+      "textures/texture_02.png",
+      "textures/texture_03.png"
+    ],
+    "Physics": "huohuo.physics3.json",
+    "DisplayInfo": "huohuo.cdi3.json",
+    "Expressions": [
+      {
+        "Name": "angry",
+        "File": "expressions/angry.exp3.json"
+      },
+      {
+        "Name": "baozhen",
+        "File": "expressions/baozhen.exp3.json"
+      },
+      {
+        "Name": "cry",
+        "File": "expressions/cry.exp3.json"
+      },
+      {
+        "Name": "qizi1",
+        "File": "expressions/qizi1.exp3.json"
+      },
+      {
+        "Name": "qizi2",
+        "File": "expressions/qizi2.exp3.json"
+      },
+      {
+        "Name": "white eyes",
+        "File": "expressions/white_eyes.exp3.json"
+      }
+    ],
+    "Motions": {
+      "Scene1": [
+        {
+          "File": "motions/Scene1.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ],
+      "Idle": [
+        {
+          "File": "motions/Scene1.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ],
+      "haoqi": [
+        {
+          "File": "motions/haoqi.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ],
+      "keshui": [
+        {
+          "File": "motions/keshui.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ],
+      "linghun": [
+        {
+          "File": "motions/linghun.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ],
+      "qizi": [
+        {
+          "File": "motions/qizi.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ],
+      "yaotou": [
+        {
+          "File": "motions/yaotou.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ],
+      "zhentou": [
+        {
+          "File": "motions/zhentou.motion3.json",
+          "FadeInTime": 0.5,
+          "FadeOutTime": 0.5
+        }
+      ]
+    }
+  },
+  "Groups": [
+    {
+      "Target": "Parameter",
+      "Name": "EyeBlink",
+      "Ids": [
+        "ParamEyeLOpen",
+        "ParamEyeROpen"
+      ]
+    },
+    {
+      "Target": "Parameter",
+      "Name": "LipSync",
+      "Ids": [
+        "ParamMouthOpenY"
+      ]
+    }
+  ]
+}

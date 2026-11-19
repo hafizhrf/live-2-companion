@@ -123,7 +123,7 @@ export class Bubble {
   }
 
   status(status: BrainStatus): void {
-    const busy = status.state === "thinking" || status.state === "tool";
+    const busy = !status.quiet && (status.state === "thinking" || status.state === "tool");
     this.brainLabel = busy ? (status.state === "tool" && status.label ? status.label : "Thinking") : null;
     this.updatePill();
   }

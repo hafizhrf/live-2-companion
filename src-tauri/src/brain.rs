@@ -137,6 +137,8 @@ pub struct Status {
     pub label: Option<String>,
     pub mode: BrainMode,
     pub permissions: PermissionProfile,
+    /// A spontaneous remark (idle chatter) is being written: no "Thinking" pill or motion.
+    pub quiet: bool,
 }
 
 #[derive(Serialize)]
@@ -165,6 +167,8 @@ struct Inner {
     state: &'static str,
     label: Option<String>,
     last_activity: Option<Instant>,
+    /// The current turn is a hidden prompt (idle remark).
+    quiet: bool,
     entries: Vec<Entry>,
     next_id: u64,
     current: Option<u64>,
@@ -202,11 +206,27 @@ impl Brain {
     }
 
     pub fn send(&self, app: &AppHandle, text: String) -> Result<(), String> {
+        self.send_turn(app, text, false)
+    }
+
+    /// A prompt the user does not see (idle chatter): only her answer shows up in the history,
+    /// and a pending screenshot attachment stays for the user's next question.
+    pub fn remark(&self, app: &AppHandle, prompt: String) -> Result<(), String> {
+        self.send_turn(app, prompt, true)
+    }
+
+    /// (busy, time since the last turn ended or started; None = nothing yet this run).
+    pub fn activity(&self) -> (bool, Option<std::time::Duration>) {
+        let inner = self.inner.lock().unwrap();
+        (inner.busy, inner.last_activity.map(|t| t.elapsed()))
+    }
+
+    fn send_turn(&self, app: &AppHandle, text: String, hidden: bool) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         if inner.busy {
             return Err("Huohuo is still answering…".into());
         }
-        let attachment = inner.attachment.take();
+        let attachment = if hidden { None } else { inner.attachment.take() };
         let mut text = text.trim().to_string();
         if text.is_empty() {
             match attachment {
@@ -221,12 +241,14 @@ impl Brain {
             }
         }
 
-        let user_id = next_id(&mut inner);
-        let mut user = Entry::new(user_id, Role::User);
-        user.text = text.clone();
-        user.image = attachment.as_ref().map(|a| a.thumb_b64.clone());
-        user.done = true;
-        push_entry(&mut inner, user.clone());
+        let user = (!hidden).then(|| {
+            let mut user = Entry::new(next_id(&mut inner), Role::User);
+            user.text = text.clone();
+            user.image = attachment.as_ref().map(|a| a.thumb_b64.clone());
+            user.done = true;
+            push_entry(&mut inner, user.clone());
+            user
+        });
         let assistant_id = next_id(&mut inner);
         push_entry(&mut inner, Entry::new(assistant_id, Role::Assistant));
         inner.current = Some(assistant_id);
@@ -234,6 +256,7 @@ impl Brain {
         inner.text_blocks.clear();
         inner.tool_slots.clear();
         inner.busy = true;
+        inner.quiet = hidden;
         inner.state = "thinking";
         inner.label = None;
         inner.last_activity = Some(Instant::now());
@@ -241,9 +264,11 @@ impl Brain {
         let st = status(app, &inner);
         drop(inner);
 
-        let _ = app.emit("brain:entry", &user);
+        if let Some(user) = &user {
+            let _ = app.emit("brain:entry", user);
+            let _ = app.emit("brain:attachment", json!({ "thumb": null }));
+        }
         let _ = app.emit("brain:entry", &assistant);
-        let _ = app.emit("brain:attachment", json!({ "thumb": null }));
         let _ = app.emit("brain:status", &st);
 
         let content = match attachment {
@@ -325,7 +350,7 @@ impl Brain {
 
     // ---------------------------------------------------------------- process management
 
-    fn restart_for_new_settings(&self, app: &AppHandle) {
+    pub(crate) fn restart_for_new_settings(&self, app: &AppHandle) {
         let mut inner = self.inner.lock().unwrap();
         if inner.busy {
             inner.restart_after_turn = true;
@@ -482,6 +507,7 @@ impl Brain {
         }
         inner.current = None;
         inner.busy = false;
+        inner.quiet = false;
         inner.state = if inner.proc.is_some() { "idle" } else { "offline" };
         inner.label = None;
         inner.last_activity = Some(Instant::now());
@@ -652,7 +678,13 @@ impl Brain {
 
 fn status(app: &AppHandle, inner: &Inner) -> Status {
     let cfg = app.state::<ConfigState>().snapshot().brain;
-    Status { state: inner.state, label: inner.label.clone(), mode: cfg.mode, permissions: cfg.permissions }
+    Status {
+        state: inner.state,
+        label: inner.label.clone(),
+        mode: cfg.mode,
+        permissions: cfg.permissions,
+        quiet: inner.quiet,
+    }
 }
 
 fn next_id(inner: &mut Inner) -> u64 {

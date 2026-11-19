@@ -1,0 +1,250 @@
+//! Settings (the conversation window's Settings tab): read the whole config, apply a partial
+//! update, and make every change take effect right away — no restart, no hand-editing JSON.
+
+use crate::brain::Brain;
+use crate::config::{Config, ConfigState};
+use crate::tts::Tts;
+use crate::window;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    config: Config,
+    version: String,
+    config_dir: String,
+    /// Dev build (`pnpm tauri dev`): "start with Windows" would register a binary that needs the
+    /// dev server, so it is only offered in the installed app.
+    dev: bool,
+    autostart: bool,
+}
+
+fn view(app: &AppHandle) -> SettingsView {
+    SettingsView {
+        config: app.state::<ConfigState>().snapshot(),
+        version: app.package_info().version.to_string(),
+        config_dir: app.path().app_config_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+        dev: cfg!(debug_assertions),
+        autostart: autostart::enabled(),
+    }
+}
+
+#[tauri::command]
+pub fn settings_get(app: AppHandle) -> SettingsView {
+    view(&app)
+}
+
+/// Merge `patch` (a partial config, camelCase like config.json) into the config and apply it.
+#[tauri::command]
+pub async fn settings_update(app: AppHandle, patch: Value) -> Result<SettingsView, String> {
+    let state = app.state::<ConfigState>();
+    let before = state.snapshot();
+    let mut merged = serde_json::to_value(&before).map_err(|e| e.to_string())?;
+    merge(&mut merged, patch);
+    let mut after: Config = serde_json::from_value(merged).map_err(|e| format!("Invalid setting: {e}"))?;
+    validate(&mut after)?;
+
+    // Size goes through the resize logic (keeps her feet in place, clamps to the screen).
+    let new_height = (after.window.height != before.window.height).then_some(after.window.height);
+    after.window = before.window.clone();
+    state.update(|c| *c = after.clone());
+    state.flush();
+
+    let changed = |f: fn(&Config) -> Value| f(&before) != f(&after);
+
+    if changed(|c| json!(c.hotkeys)) {
+        let _ = app.global_shortcut().unregister_all();
+        let errors = crate::register_hotkeys(&app);
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+    }
+    if changed(|c| {
+        let b = &c.brain;
+        json!([b.mode, b.fast_model, b.fast_effort, b.deep_model, b.deep_effort, b.permissions, b.add_dirs, b.claude_path])
+    }) {
+        app.state::<Brain>().restart_for_new_settings(&app);
+    }
+    if changed(|c| {
+        let t = &c.tts;
+        json!([t.enabled, t.engine_dir, t.python, t.port, t.engine_config, t.ref_audio, t.ref_text, t.ref_lang])
+    }) {
+        // New engine setup: restart it in the background (a cold start takes a while).
+        let tts_app = app.clone();
+        std::thread::spawn(move || {
+            let tts = tts_app.state::<Tts>();
+            tts.stop();
+            tts.warm(&tts_app);
+        });
+    }
+    if changed(|c| json!([c.tts.enabled, c.tts.volume, c.tts.muted, c.tts.engine_dir, c.tts.ref_audio])) {
+        if after.tts.muted {
+            app.state::<Tts>().stop();
+        }
+        let _ = app.emit("tts:settings", crate::tts_settings_of(&after));
+    }
+    if changed(|c| json!([c.render.max_fps, c.render.props])) {
+        let _ = app.emit_to(window::MAIN, "widget:render", json!({ "maxFps": after.render.max_fps, "props": after.render.props }));
+    }
+    if let Some(height) = new_height {
+        let resize_app = app.clone();
+        // Window calls must not block the async runtime thread on Windows.
+        let _ = app.run_on_main_thread(move || {
+            let _ = window::resize_widget(&resize_app, Some(height));
+        });
+    }
+
+    let v = view(&app);
+    let _ = app.emit("settings:changed", &v);
+    Ok(v)
+}
+
+#[tauri::command]
+pub fn settings_set_autostart(app: AppHandle, enabled: bool) -> Result<SettingsView, String> {
+    if cfg!(debug_assertions) {
+        return Err("Start with Windows is available in the installed app.".into());
+    }
+    autostart::set(enabled)?;
+    Ok(view(&app))
+}
+
+/// Open the config folder, the voice engine log, or the voice engine folder.
+#[tauri::command]
+pub fn settings_open(app: AppHandle, what: String) -> Result<(), String> {
+    let path = match what.as_str() {
+        "config" => app.path().app_config_dir().map_err(|e| e.to_string())?,
+        "ttsLog" => app.path().app_cache_dir().map_err(|e| e.to_string())?.join("tts.log"),
+        "engine" => app
+            .state::<ConfigState>()
+            .snapshot()
+            .tts
+            .engine_dir
+            .map(Into::into)
+            .ok_or("The voice engine folder is not set.")?,
+        _ => return Err(format!("Unknown location: {what}")),
+    };
+    if !path.exists() {
+        return Err(format!("{} does not exist yet.", path.display()));
+    }
+    let opener = if cfg!(windows) { "explorer" } else { "open" };
+    std::process::Command::new(opener).arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Let her say a sample line (the widget plays it like any answer).
+#[tauri::command]
+pub fn voice_test(app: AppHandle) {
+    let _ = app.emit_to(
+        window::MAIN,
+        "voice:test",
+        json!({ "en": "Hello! This is how I sound right now.", "jp": "こんにちは！今の私の声は、こんな感じです。" }),
+    );
+}
+
+fn merge(target: &mut Value, patch: Value) {
+    match (target, patch) {
+        (Value::Object(t), Value::Object(p)) => {
+            for (k, v) in p {
+                merge(t.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (t, p) => *t = p,
+    }
+}
+
+fn validate(c: &mut Config) -> Result<(), String> {
+    for (name, accel) in [("Gaming Mode", &c.hotkeys.gaming_mode), ("Ask", &c.hotkeys.chat), ("Look", &c.hotkeys.look)] {
+        accel.parse::<Shortcut>().map_err(|e| format!("{name} shortcut \"{accel}\" is not valid: {e}"))?;
+    }
+    let keys = [&c.hotkeys.gaming_mode, &c.hotkeys.chat, &c.hotkeys.look];
+    if keys[0].eq_ignore_ascii_case(keys[1]) || keys[0].eq_ignore_ascii_case(keys[2]) || keys[1].eq_ignore_ascii_case(keys[2]) {
+        return Err("Two shortcuts are the same.".into());
+    }
+    c.idle.min_minutes = c.idle.min_minutes.clamp(5, 24 * 60);
+    c.idle.max_minutes = c.idle.max_minutes.clamp(c.idle.min_minutes, 24 * 60);
+    c.tts.volume = c.tts.volume.clamp(0.0, 1.0);
+    c.tts.streaming_mode = c.tts.streaming_mode.min(3);
+    c.render.max_fps = c.render.max_fps.clamp(10, 144);
+    c.brain.add_dirs.retain(|d| !d.trim().is_empty());
+    c.gaming.game_exes.retain(|d| !d.trim().is_empty());
+    c.gaming.ignore_exes.retain(|d| !d.trim().is_empty());
+    for blank in [&mut c.tts.engine_dir, &mut c.tts.ref_audio, &mut c.tts.python, &mut c.brain.claude_path] {
+        if blank.as_deref().is_some_and(|s| s.trim().is_empty()) {
+            *blank = None;
+        }
+    }
+    Ok(())
+}
+
+/// "Start with Windows": a value under HKCU\…\Run pointing at the installed exe.
+mod autostart {
+    #[cfg(windows)]
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    #[cfg(windows)]
+    const VALUE: &str = "Live2Companion";
+
+    #[cfg(windows)]
+    fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("reg").args(args).creation_flags(0x0800_0000).output()
+    }
+
+    pub fn enabled() -> bool {
+        #[cfg(windows)]
+        {
+            reg(&["query", KEY, "/v", VALUE]).is_ok_and(|o| o.status.success())
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    pub fn set(on: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let out = if on {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                reg(&["add", KEY, "/v", VALUE, "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"])
+            } else if enabled() {
+                reg(&["delete", KEY, "/v", VALUE, "/f"])
+            } else {
+                return Ok(());
+            }
+            .map_err(|e| e.to_string())?;
+            if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = on;
+            Err("Start at login is only implemented on Windows.".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_keeps_untouched_fields() {
+        let mut base = json!({ "tts": { "volume": 0.8, "muted": false }, "idle": { "enabled": true } });
+        merge(&mut base, json!({ "tts": { "volume": 0.5 } }));
+        assert_eq!(base, json!({ "tts": { "volume": 0.5, "muted": false }, "idle": { "enabled": true } }));
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_and_bad_shortcuts() {
+        let mut c = Config::default();
+        c.hotkeys.chat = c.hotkeys.look.clone();
+        assert!(validate(&mut c).is_err());
+        let mut c = Config::default();
+        c.hotkeys.look = "Ctrl+Nope".into();
+        assert!(validate(&mut c).is_err());
+        let mut c = Config::default();
+        c.idle.min_minutes = 1;
+        c.idle.max_minutes = 0;
+        validate(&mut c).unwrap();
+        assert_eq!((c.idle.min_minutes, c.idle.max_minutes), (5, 5));
+    }
+}

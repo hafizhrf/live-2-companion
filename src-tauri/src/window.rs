@@ -45,6 +45,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
 
     let window = builder.build()?;
+    // Back on the monitor she was on (still hidden, so this does not flash).
+    if let Some(pos) = saved_on_monitor(app, &cfg.window) {
+        let _ = window.set_position(pos);
+    }
     // Click-through until the frontend's hit-test says the cursor is over the character.
     let _ = window.set_ignore_cursor_events(true);
     Ok(window)
@@ -158,26 +162,62 @@ pub fn default_position(app: &AppHandle, width: f64, height: f64) -> (f64, f64) 
 }
 
 /// Store the window's current logical position in the config (flushed later).
-pub fn remember_position(app: &AppHandle, window: &WebviewWindow) {
-    if let (Ok(pos), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
-        let logical = pos.to_logical::<f64>(scale);
-        app.state::<ConfigState>().update(|c| {
-            c.window.x = Some(logical.x);
-            c.window.y = Some(logical.y);
-        });
-    }
+pub fn remember_position(app: &AppHandle, window: &tauri::Window) {
+    let (Ok(pos), Ok(scale)) = (window.outer_position(), window.scale_factor()) else { return };
+    let logical = pos.to_logical::<f64>(scale);
+    let monitor = window.current_monitor().ok().flatten().map(|m| {
+        let s = m.scale_factor();
+        let name = m.name().cloned().unwrap_or_default();
+        (name, (pos.x - m.position().x) as f64 / s, (pos.y - m.position().y) as f64 / s)
+    });
+    app.state::<ConfigState>().update(|c| {
+        c.window.x = Some(logical.x);
+        c.window.y = Some(logical.y);
+        if let Some((name, rx, ry)) = monitor {
+            c.window.monitor = Some(name);
+            c.window.rel_x = Some(rx);
+            c.window.rel_y = Some(ry);
+        }
+    });
 }
 
+/// The saved spot on the saved monitor, in physical px, if that monitor is still connected and
+/// the middle of the window would be on it.
+fn saved_on_monitor(app: &AppHandle, w: &crate::config::WindowCfg) -> Option<tauri::PhysicalPosition<i32>> {
+    let (name, rx, ry) = (w.monitor.as_ref()?, w.rel_x?, w.rel_y?);
+    let monitors = app.available_monitors().ok()?;
+    let m = monitors.iter().find(|m| m.name() == Some(name))?;
+    let s = m.scale_factor();
+    let (mx, my) = (m.position().x as f64, m.position().y as f64);
+    let (x, y) = (mx + rx * s, my + ry * s);
+    let (cx, cy) = (x + w.width * s / 2.0, y + w.height * s / 2.0);
+    let (mw, mh) = (m.size().width as f64, m.size().height as f64);
+    (cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh)
+        .then(|| tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32))
+}
+
+/// Back to the bottom-right corner of the monitor she is on now.
 pub fn reset_position(app: &AppHandle) {
-    let cfg = app.state::<ConfigState>();
-    cfg.update(|c| {
-        c.window.x = None;
-        c.window.y = None;
-    });
-    if let Some(window) = app.get_webview_window(MAIN) {
-        let snapshot = cfg.snapshot();
-        let (x, y) = default_position(app, snapshot.window.width, snapshot.window.height);
-        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    let Some(window) = app.get_webview_window(MAIN) else {
+        app.state::<ConfigState>().update(|c| {
+            c.window.x = None;
+            c.window.y = None;
+            c.window.monitor = None;
+        });
+        return;
+    };
+    let size = app.state::<ConfigState>().snapshot().window;
+    match window.current_monitor() {
+        Ok(Some(m)) => {
+            let (s, a) = (m.scale_factor(), m.work_area());
+            let x = a.position.x as f64 + a.size.width as f64 - (size.width + 16.0) * s;
+            let y = a.position.y as f64 + a.size.height as f64 - size.height * s;
+            let _ = window.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        }
+        _ => {
+            let (x, y) = default_position(app, size.width, size.height);
+            let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+        }
     }
 }
 
@@ -500,7 +540,7 @@ impl Service for WindowService {
         close_palette(app);
         close_detail(app);
         if let Some(window) = app.get_webview_window(MAIN) {
-            remember_position(app, &window);
+            remember_position(app, &window.as_ref().window());
             window.destroy().map_err(|e| e.to_string())?;
         }
         app.state::<ConfigState>().flush();

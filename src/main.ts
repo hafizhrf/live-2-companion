@@ -1,4 +1,5 @@
 import "@fontsource-variable/fredoka"; // the speech bubble's rounded, playful font (OFL)
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 import { ipc, type WidgetSettings } from "./ipc";
@@ -133,7 +134,8 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble
   await brain.on.status((status) => {
     bubble.status(status);
     const wasBusy = lastState === "thinking" || lastState === "tool";
-    if (status.state === "thinking" && !wasBusy) stage.playMood("thinking"); // Tail shows up
+    // Tail shows up while she thinks (not for a spontaneous idle remark).
+    if (status.state === "thinking" && !wasBusy && !status.quiet) stage.playMood("thinking");
     if (status.state === "tool" && status.label === "Looking at your screen") stage.playMood("curious");
     lastState = status.state;
   });
@@ -194,6 +196,16 @@ async function boot(): Promise<void> {
   attachWheelResize(canvas);
 
   const { bubble, voice } = await wireBrain(stage, tester);
+
+  // Settings tab: render options apply live; "Test voice" speaks a sample line.
+  await listen<{ maxFps: number; props: Record<string, boolean> }>("widget:render", ({ payload }) => {
+    stage.setMaxFps(payload.maxFps);
+    for (const name of PROP_NAMES) stage.setProp(name, payload.props[name] ?? false);
+  });
+  await listen<{ en: string; jp: string }>("voice:test", ({ payload }) => {
+    voice.mood("happy");
+    voice.speak(payload);
+  });
   bubble.onShowChange = (shown) => {
     talking = shown;
     stage.setLookAtViewer(shown);

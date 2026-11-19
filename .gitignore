@@ -4,9 +4,12 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 
-# Live2D model assets: copyrighted (miHoYo), personal use only — NEVER commit.
+# Live2D model assets (© miHoYo, personal use only). The prepared huohuo model (downscaled
+# textures + patched model3.json/motions) is committed because this repo is PRIVATE.
+# Never make the repo public with it in the history. Other models stay local.
 public/models/*
 !public/models/.gitkeep
+!public/models/huohuo/
 
 # Live2D Cubism Core: proprietary license, downloaded by `pnpm fetch-core`.
 public/lib/live2dcubismcore*

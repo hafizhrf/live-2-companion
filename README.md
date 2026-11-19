@@ -27,8 +27,15 @@ pnpm prepare-model     # imports ~/Downloads/huohuo2.zip → public/models/huohu
 ```bash
 pnpm tauri dev                      # development
 pnpm tauri build --no-bundle        # release binary → src-tauri/target/release/
-pnpm tauri build                    # installer (.msi/.exe on Windows, .app/.dmg on macOS)
+pnpm tauri build                    # installer (Windows: per-user NSIS setup .exe, no admin; macOS: .app/.dmg)
 ```
+
+## Installer (Windows)
+`pnpm tauri build` produces `src-tauri/target/release/bundle/nsis/Live2Companion_<version>_x64-setup.exe`.
+It installs for the current user (no admin) and bundles the Huohuo model you imported, so the
+setup file is for **your own PC only**: do not share it (the model is © miHoYo). GPT-SoVITS is
+not bundled; the installed app uses the same `config.json` (and so the same voice setup) as dev.
+Quit the dev app before starting the installed one: only one instance runs at a time.
 
 ## Controls
 | Action | How |
@@ -43,6 +50,9 @@ pnpm tauri build                    # installer (.msi/.exe on Windows, .app/.dmg
 | Menu | Right-click the character (Ask, Conversation, Gaming Mode, Preview mood, Show pillow, Reset position, Quit) |
 | Gaming Mode / Hide | `Ctrl+Shift+M` (Windows) / `Cmd+Shift+M` (macOS), the tray menu, or Alt+F4 on the widget |
 | Auto Gaming Mode | Windows: any fullscreen game (or one listed in `gameExes`) hibernates her. She comes back about 6 s after the game is gone. Toggle in the tray. |
+| Idle chatter | After 5 min of quiet (`idle.minMinutes` / `idle.maxMinutes`), only while you are at the PC, she says one short line about the time or the app you are in. Fast mode only, no screenshot. Tray → Idle chatter to turn it off. |
+| Hibernation status | The tray icon turns grey with a moon while she hibernates; hover it for the reason (Gaming Mode or a detected game). |
+| Multiple monitors | She remembers which monitor she is on (also with mixed scaling). If it is gone at startup she appears on the primary one. Tray → Reset position puts her in the corner of her current monitor. |
 | Quit | Tray → Quit |
 
 ## Config
@@ -134,7 +144,9 @@ src-tauri/src/      Rust core
 ```
 
 ## Licensing
-- The **huohuo model** is © miHoYo / HoYoverse. Personal use only, no redistribution. It is never
-  committed (`public/models/` is gitignored).
+- The **huohuo model** is © miHoYo / HoYoverse. Personal use only, no redistribution. The prepared
+  copy (`public/models/huohuo`: downscaled textures, patched `model3.json` and motions) is committed
+  only because this repository is **private**. Do not make the repository public with it in the
+  history. Other models in `public/models/` stay gitignored.
 - **Live2D Cubism Core** is proprietary. It is fetched locally and never committed.
 - The app code and icons are original to this project.

@@ -192,6 +192,10 @@ export class Stage {
     }
   }
 
+  setMaxFps(fps: number): void {
+    PIXI.Ticker.shared.maxFPS = fps;
+  }
+
   /** Lip-sync: a per-frame mouth openness 0..1 (the voice's loudness). */
   setMouthSource(source: () => number): void {
     this.rig.mouthSource = source;

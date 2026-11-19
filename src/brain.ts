@@ -29,6 +29,8 @@ export interface BrainStatus {
   label: string | null;
   mode: BrainMode;
   permissions: PermissionProfile;
+  /** A spontaneous remark (idle chatter) is being written: no visible "thinking". */
+  quiet: boolean;
 }
 
 export interface Snapshot {

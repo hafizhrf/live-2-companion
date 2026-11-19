@@ -17,11 +17,17 @@ pub struct WindowCfg {
     pub y: Option<f64>,
     pub width: f64,
     pub height: f64,
+    /// Monitor she was last on, and her position relative to its top-left corner (in that
+    /// monitor's logical px). Restored in physical px, so mixed scaling and a rearranged or
+    /// missing monitor do not throw her somewhere else.
+    pub monitor: Option<String>,
+    pub rel_x: Option<f64>,
+    pub rel_y: Option<f64>,
 }
 
 impl Default for WindowCfg {
     fn default() -> Self {
-        Self { x: None, y: None, width: 380.0, height: 600.0 }
+        Self { x: None, y: None, width: 380.0, height: 600.0, monitor: None, rel_x: None, rel_y: None }
     }
 }
 
@@ -222,6 +228,22 @@ impl Default for TtsCfg {
     }
 }
 
+/// Idle chatter: a short spontaneous line now and then (see idle.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IdleCfg {
+    pub enabled: bool,
+    /// Quiet time before a remark, randomized between these (minutes).
+    pub min_minutes: u64,
+    pub max_minutes: u64,
+}
+
+impl Default for IdleCfg {
+    fn default() -> Self {
+        Self { enabled: true, min_minutes: 5, max_minutes: 5 }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
@@ -231,6 +253,7 @@ pub struct Config {
     pub render: RenderCfg,
     pub brain: BrainCfg,
     pub tts: TtsCfg,
+    pub idle: IdleCfg,
 }
 
 pub struct ConfigState {

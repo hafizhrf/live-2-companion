@@ -1,0 +1,529 @@
+// Settings tab of the conversation window. Every control saves on change (a partial config patch)
+// and the core applies it right away: hotkeys re-register, Claude restarts with new models, the
+// voice engine restarts with a new setup, the widget updates its FPS/size/pillow live.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+/** The parts of config.json the settings touch (camelCase, as stored). */
+interface Config {
+  window: { height: number };
+  hotkeys: { gamingMode: string; chat: string; look: string };
+  gaming: { autoDetect: boolean; anyFullscreen: boolean; gameExes: string[]; ignoreExes: string[] };
+  render: { maxFps: number; props: Record<string, boolean> };
+  brain: {
+    fastModel: string;
+    fastEffort: string;
+    deepModel: string;
+    deepEffort: string;
+    addDirs: string[];
+    idleTimeoutMins: number;
+  };
+  tts: {
+    enabled: boolean;
+    engineDir: string | null;
+    refAudio: string | null;
+    refText: string;
+    streamingMode: number;
+    volume: number;
+    muted: boolean;
+    params: Record<string, unknown>;
+  };
+  idle: { enabled: boolean; minMinutes: number; maxMinutes: number };
+}
+
+interface SettingsView {
+  config: Config;
+  version: string;
+  configDir: string;
+  dev: boolean;
+  autostart: boolean;
+}
+
+type Patch = Record<string, unknown>;
+
+type Row =
+  | { kind: "toggle"; label: string; desc?: string; get: (c: Config) => boolean; set: (v: boolean) => Patch }
+  | { kind: "autostart"; label: string; desc?: string }
+  | {
+      kind: "slider";
+      label: string;
+      desc?: string;
+      min: number;
+      max: number;
+      step: number;
+      format: (v: number) => string;
+      get: (c: Config) => number;
+      set: (v: number) => Patch;
+    }
+  | { kind: "number"; label: string; desc?: string; min: number; max: number; unit: string; get: (c: Config) => number; set: (v: number) => Patch }
+  | { kind: "choice"; label: string; desc?: string; options: { value: string; label: string }[]; get: (c: Config) => string; set: (v: string) => Patch }
+  | { kind: "text"; label: string; desc?: string; placeholder?: string; mono?: boolean; get: (c: Config) => string; set: (v: string) => Patch }
+  | { kind: "list"; label: string; desc?: string; placeholder?: string; get: (c: Config) => string[]; set: (v: string[]) => Patch }
+  | { kind: "shortcut"; label: string; desc?: string; get: (c: Config) => string; set: (v: string) => Patch }
+  | { kind: "buttons"; label: string; desc?: string; buttons: { label: string; run: () => Promise<unknown> }[] };
+
+interface Section {
+  title: string;
+  rows: Row[];
+}
+
+const isMac = navigator.userAgent.includes("Mac");
+const EFFORTS = [
+  { value: "", label: "Default" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+];
+const open = (what: string) => invoke("settings_open", { what });
+
+const SECTIONS: Section[] = [
+  {
+    title: "General",
+    rows: [
+      { kind: "autostart", label: "Start with Windows", desc: "Huohuo appears when you log in." },
+      {
+        kind: "toggle",
+        label: "Idle chatter",
+        desc: "Now and then she says something on her own while you are at the PC.",
+        get: (c) => c.idle.enabled,
+        set: (v) => ({ idle: { enabled: v } }),
+      },
+      {
+        kind: "number",
+        label: "Chatter after",
+        desc: "Minutes of quiet before she says something.",
+        min: 5,
+        max: 240,
+        unit: "min",
+        get: (c) => c.idle.minMinutes,
+        set: (v) => ({ idle: { minMinutes: v, maxMinutes: v } }),
+      },
+    ],
+  },
+  {
+    title: "Gaming Mode",
+    rows: [
+      {
+        kind: "toggle",
+        label: "Hibernate during games",
+        desc: "She frees all RAM and GPU while a game runs, and comes back after it closes.",
+        get: (c) => c.gaming.autoDetect,
+        set: (v) => ({ gaming: { autoDetect: v } }),
+      },
+      {
+        kind: "toggle",
+        label: "Any fullscreen app counts",
+        desc: "Off: only the games listed below.",
+        get: (c) => c.gaming.anyFullscreen,
+        set: (v) => ({ gaming: { anyFullscreen: v } }),
+      },
+      {
+        kind: "list",
+        label: "Games",
+        desc: "Executable names, one per line.",
+        placeholder: "valorant.exe",
+        get: (c) => c.gaming.gameExes,
+        set: (v) => ({ gaming: { gameExes: v } }),
+      },
+      {
+        kind: "list",
+        label: "Never counts as a game",
+        desc: "Fullscreen tools like screenshot or recording apps.",
+        get: (c) => c.gaming.ignoreExes,
+        set: (v) => ({ gaming: { ignoreExes: v } }),
+      },
+    ],
+  },
+  {
+    title: "Claude",
+    rows: [
+      {
+        kind: "text",
+        label: "Fast model",
+        desc: "haiku, sonnet, opus or a full model id.",
+        placeholder: "haiku",
+        mono: true,
+        get: (c) => c.brain.fastModel,
+        set: (v) => ({ brain: { fastModel: v.trim() || "haiku" } }),
+      },
+      { kind: "choice", label: "Fast effort", options: EFFORTS, get: (c) => c.brain.fastEffort, set: (v) => ({ brain: { fastEffort: v } }) },
+      {
+        kind: "text",
+        label: "Deep model",
+        placeholder: "opus",
+        mono: true,
+        get: (c) => c.brain.deepModel,
+        set: (v) => ({ brain: { deepModel: v.trim() || "opus" } }),
+      },
+      { kind: "choice", label: "Deep effort", options: EFFORTS, get: (c) => c.brain.deepEffort, set: (v) => ({ brain: { deepEffort: v } }) },
+      {
+        kind: "list",
+        label: "Extra folders",
+        desc: "Besides your home folder, one per line.",
+        placeholder: "D:\\Projects",
+        get: (c) => c.brain.addDirs,
+        set: (v) => ({ brain: { addDirs: v } }),
+      },
+      {
+        kind: "number",
+        label: "Rest after",
+        desc: "Stop Claude after this much quiet to save memory (0 = never). Your chat continues.",
+        min: 0,
+        max: 240,
+        unit: "min",
+        get: (c) => c.brain.idleTimeoutMins,
+        set: (v) => ({ brain: { idleTimeoutMins: v } }),
+      },
+    ],
+  },
+  {
+    title: "Voice",
+    rows: [
+      { kind: "toggle", label: "Voice", desc: "Off: silent subtitles only.", get: (c) => c.tts.enabled, set: (v) => ({ tts: { enabled: v } }) },
+      { kind: "toggle", label: "Mute", get: (c) => c.tts.muted, set: (v) => ({ tts: { muted: v } }) },
+      {
+        kind: "slider",
+        label: "Volume",
+        min: 0,
+        max: 100,
+        step: 5,
+        format: (v) => `${v}%`,
+        get: (c) => Math.round(c.tts.volume * 100),
+        set: (v) => ({ tts: { volume: v / 100 } }),
+      },
+      {
+        kind: "choice",
+        label: "Response speed",
+        desc: "How soon she starts talking vs. how polished it sounds.",
+        options: [
+          { value: "0", label: "Best quality" },
+          { value: "2", label: "Balanced" },
+          { value: "3", label: "Fastest" },
+        ],
+        get: (c) => String(c.tts.streamingMode === 1 ? 0 : c.tts.streamingMode),
+        set: (v) => ({ tts: { streamingMode: Number(v) } }),
+      },
+      {
+        kind: "slider",
+        label: "Speaking speed",
+        min: 0.8,
+        max: 1.3,
+        step: 0.05,
+        format: (v) => `${v.toFixed(2)}×`,
+        get: (c) => Number(c.tts.params.speed_factor ?? 1),
+        set: (v) => ({ tts: { params: { speed_factor: Number(v.toFixed(2)) } } }),
+      },
+      {
+        kind: "text",
+        label: "GPT-SoVITS folder",
+        placeholder: "D:\\Kerja\\Kyou\\gpt-sovits",
+        mono: true,
+        get: (c) => c.tts.engineDir ?? "",
+        set: (v) => ({ tts: { engineDir: v.trim() || null } }),
+      },
+      {
+        kind: "text",
+        label: "Reference clip",
+        desc: "3–10 s of her voice (WAV).",
+        mono: true,
+        get: (c) => c.tts.refAudio ?? "",
+        set: (v) => ({ tts: { refAudio: v.trim() || null } }),
+      },
+      {
+        kind: "text",
+        label: "Clip transcript",
+        desc: "Exactly what is said in the clip.",
+        get: (c) => c.tts.refText,
+        set: (v) => ({ tts: { refText: v.trim() } }),
+      },
+      {
+        kind: "buttons",
+        label: "Check",
+        buttons: [
+          { label: "Test voice", run: () => invoke("voice_test") },
+          { label: "Open voice log", run: () => open("ttsLog") },
+        ],
+      },
+    ],
+  },
+  {
+    title: "Appearance",
+    rows: [
+      {
+        kind: "slider",
+        label: "Size",
+        desc: "Also: Ctrl + scroll over her.",
+        min: 240,
+        max: 1200,
+        step: 20,
+        format: (v) => `${v}px`,
+        get: (c) => c.window.height,
+        set: (v) => ({ window: { height: v } }),
+      },
+      {
+        kind: "choice",
+        label: "Frame rate",
+        desc: "Lower saves battery.",
+        options: [
+          { value: "24", label: "24 fps" },
+          { value: "30", label: "30 fps" },
+          { value: "60", label: "60 fps" },
+        ],
+        get: (c) => String(c.render.maxFps),
+        set: (v) => ({ render: { maxFps: Number(v) } }),
+      },
+      {
+        kind: "toggle",
+        label: "Show pillow",
+        get: (c) => c.render.props.pillow ?? false,
+        set: (v) => ({ render: { props: { pillow: v } } }),
+      },
+    ],
+  },
+  {
+    title: "Shortcuts",
+    rows: [
+      { kind: "shortcut", label: "Ask Huohuo", get: (c) => c.hotkeys.chat, set: (v) => ({ hotkeys: { chat: v } }) },
+      { kind: "shortcut", label: "Show her your screen", get: (c) => c.hotkeys.look, set: (v) => ({ hotkeys: { look: v } }) },
+      { kind: "shortcut", label: "Gaming Mode / Hide", get: (c) => c.hotkeys.gamingMode, set: (v) => ({ hotkeys: { gamingMode: v } }) },
+    ],
+  },
+];
+
+// ---------------------------------------------------------------- rendering
+
+let view: SettingsView | null = null;
+let root: HTMLElement;
+let toastEl: HTMLElement;
+let toastTimer: number | undefined;
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function toast(text: string, error = false): void {
+  window.clearTimeout(toastTimer);
+  toastEl.textContent = text;
+  toastEl.className = `settings-toast show${error ? " error" : ""}`;
+  toastTimer = window.setTimeout(() => toastEl.classList.remove("show"), error ? 5000 : 1400);
+}
+
+async function save(patch: Patch): Promise<void> {
+  try {
+    view = await invoke<SettingsView>("settings_update", { patch });
+    toast("Saved");
+  } catch (err) {
+    toast(String(err), true);
+  }
+  render(); // show what was actually stored (clamped values, rejected changes)
+}
+
+/** Humanize "CmdOrCtrl+Shift+Space" for display. */
+function prettyShortcut(accel: string): string {
+  return accel.replace(/CmdOrCtrl|CommandOrControl/gi, isMac ? "⌘" : "Ctrl").replace(/\+/g, " + ");
+}
+
+/** Accelerator string from a keydown, or null for a lone modifier. */
+function accelerator(e: KeyboardEvent): string | null {
+  if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return null;
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push("CmdOrCtrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  let key = e.code.startsWith("Key") ? e.code.slice(3) : e.code.startsWith("Digit") ? e.code.slice(5) : e.code;
+  if (key === " ") key = "Space";
+  parts.push(key);
+  return parts.length > 1 ? parts.join("+") : null; // require a modifier for a global shortcut
+}
+
+function control(row: Row, c: Config): HTMLElement {
+  switch (row.kind) {
+    case "toggle":
+    case "autostart": {
+      const on = row.kind === "toggle" ? row.get(c) : (view?.autostart ?? false);
+      const sw = el("button", `switch${on ? " on" : ""}`);
+      sw.setAttribute("role", "switch");
+      sw.setAttribute("aria-checked", String(on));
+      if (row.kind === "autostart" && view?.dev) {
+        sw.disabled = true;
+        sw.title = "Available in the installed app";
+      }
+      sw.addEventListener("click", async () => {
+        if (row.kind === "toggle") return save(row.set(!on));
+        try {
+          view = await invoke<SettingsView>("settings_set_autostart", { enabled: !on });
+          toast("Saved");
+        } catch (err) {
+          toast(String(err), true);
+        }
+        render();
+      });
+      return sw;
+    }
+    case "slider": {
+      const wrap = el("div", "slider");
+      const input = el("input");
+      Object.assign(input, { type: "range", min: String(row.min), max: String(row.max), step: String(row.step) });
+      input.value = String(row.get(c));
+      const out = el("span", "slider-value", row.format(row.get(c)));
+      const paint = () => {
+        const pct = ((Number(input.value) - row.min) / (row.max - row.min)) * 100;
+        input.style.setProperty("--fill", `${pct}%`);
+        out.textContent = row.format(Number(input.value));
+      };
+      paint();
+      input.addEventListener("input", paint);
+      input.addEventListener("change", () => void save(row.set(Number(input.value))));
+      wrap.append(input, out);
+      return wrap;
+    }
+    case "number": {
+      const wrap = el("div", "number");
+      const input = el("input");
+      Object.assign(input, { type: "number", min: String(row.min), max: String(row.max) });
+      input.value = String(row.get(c));
+      input.addEventListener("change", () => {
+        const v = Math.min(Math.max(Math.round(Number(input.value) || 0), row.min), row.max);
+        void save(row.set(v));
+      });
+      wrap.append(input, el("span", "unit", row.unit));
+      return wrap;
+    }
+    case "choice": {
+      const seg = el("div", "seg");
+      const current = row.get(c);
+      for (const opt of row.options) {
+        const b = el("button", opt.value === current ? "on" : "", opt.label);
+        b.addEventListener("click", () => {
+          if (opt.value !== current) void save(row.set(opt.value));
+        });
+        seg.append(b);
+      }
+      return seg;
+    }
+    case "text": {
+      const input = el("input", `text-input${row.mono ? " mono" : ""}`);
+      input.type = "text";
+      input.spellcheck = false;
+      input.placeholder = row.placeholder ?? "";
+      input.value = row.get(c);
+      input.addEventListener("change", () => void save(row.set(input.value)));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") input.blur();
+      });
+      return input;
+    }
+    case "list": {
+      const area = el("textarea", "text-input mono");
+      area.rows = Math.min(Math.max(row.get(c).length, 2), 6);
+      area.spellcheck = false;
+      area.placeholder = row.placeholder ?? "";
+      area.value = row.get(c).join("\n");
+      area.addEventListener("change", () =>
+        void save(row.set(area.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))),
+      );
+      return area;
+    }
+    case "shortcut": {
+      const b = el("button", "shortcut", prettyShortcut(row.get(c)));
+      b.title = "Click, then press the new shortcut (Esc cancels)";
+      let recording = false;
+      const stop = () => {
+        recording = false;
+        b.classList.remove("recording");
+        b.textContent = prettyShortcut(row.get(c));
+      };
+      b.addEventListener("click", () => {
+        recording = true;
+        b.classList.add("recording");
+        b.textContent = "Press keys…";
+      });
+      b.addEventListener("blur", stop);
+      b.addEventListener("keydown", (e) => {
+        if (!recording) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") return stop();
+        const accel = accelerator(e);
+        if (!accel) return;
+        recording = false;
+        void save(row.set(accel));
+      });
+      return b;
+    }
+    case "buttons": {
+      const wrap = el("div", "buttons");
+      for (const { label, run } of row.buttons) {
+        const b = el("button", "btn", label);
+        b.addEventListener("click", async () => {
+          try {
+            await run();
+          } catch (err) {
+            toast(String(err), true);
+          }
+        });
+        wrap.append(b);
+      }
+      return wrap;
+    }
+  }
+}
+
+function render(): void {
+  if (!view) return;
+  // Don't yank a field out from under the user while they type.
+  const active = document.activeElement;
+  if (active && root.contains(active) && (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)) {
+    if (active.type !== "range") return;
+  }
+  const scroll = root.scrollTop;
+  const c = view.config;
+  const body = el("div", "settings-body");
+  for (const section of SECTIONS) {
+    body.append(el("h2", "settings-title", section.title));
+    const card = el("div", "card");
+    for (const row of section.rows) {
+      const wide = row.kind === "list" || row.kind === "text";
+      const line = el("div", `row${wide ? " wide" : ""}`);
+      const text = el("div", "row-text");
+      text.append(el("div", "row-label", row.label));
+      const desc = row.kind === "autostart" && view.dev ? "Available in the installed app." : row.desc;
+      if (desc) text.append(el("div", "row-desc", desc));
+      line.append(text, control(row, c));
+      card.append(line);
+    }
+    body.append(card);
+  }
+
+  const about = el("div", "about");
+  about.append(el("span", "", `Live2Companion ${view.version}${view.dev ? " (dev)" : ""}`));
+  const cfgLink = el("button", "link", "Open config folder");
+  cfgLink.addEventListener("click", () => void open("config").catch((e) => toast(String(e), true)));
+  const pos = el("button", "link", "Reset her position");
+  pos.addEventListener("click", () => void invoke("reset_position"));
+  about.append(cfgLink, pos);
+  body.append(about);
+
+  root.replaceChildren(body, toastEl);
+  root.scrollTop = scroll;
+}
+
+export async function mountSettings(container: HTMLElement): Promise<void> {
+  root = container;
+  toastEl = el("div", "settings-toast");
+  view = await invoke<SettingsView>("settings_get");
+  render();
+  await listen<SettingsView>("settings:changed", (e) => {
+    view = e.payload;
+    render();
+  });
+}
+
+/** Refresh from the core (e.g. size changed with Ctrl+scroll) when the tab is opened. */
+export async function refreshSettings(): Promise<void> {
+  view = await invoke<SettingsView>("settings_get");
+  render();
+}
