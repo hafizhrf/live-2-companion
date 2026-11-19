@@ -952,7 +952,7 @@ fn candidate_dirs(home: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn resolve_claude(cfg: &BrainCfg, home: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_claude(cfg: &BrainCfg, home: &Path) -> Option<PathBuf> {
     if let Some(path) = cfg.claude_path.as_deref().filter(|p| !p.trim().is_empty()) {
         let path = PathBuf::from(path);
         return path.is_file().then_some(path);
@@ -962,7 +962,7 @@ fn resolve_claude(cfg: &BrainCfg, home: &Path) -> Option<PathBuf> {
     names.iter().find_map(|name| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()))
 }
 
-fn extended_path(home: &Path, exe: &Path) -> std::ffi::OsString {
+pub(crate) fn extended_path(home: &Path, exe: &Path) -> std::ffi::OsString {
     let mut dirs = candidate_dirs(home);
     if let Some(parent) = exe.parent() {
         dirs.insert(0, parent.to_path_buf());

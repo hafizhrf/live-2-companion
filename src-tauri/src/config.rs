@@ -267,11 +267,16 @@ pub struct IdleCfg {
     /// Quiet time before a remark, randomized between these (minutes).
     pub min_minutes: u64,
     pub max_minutes: u64,
+    /// Greet the user when the app starts (Claude-written when available).
+    pub greet_on_start: bool,
+    /// When the user was last around with her awake (unix seconds), for "welcome back after
+    /// three days" greetings.
+    pub last_seen: Option<u64>,
 }
 
 impl Default for IdleCfg {
     fn default() -> Self {
-        Self { enabled: true, min_minutes: 5, max_minutes: 5 }
+        Self { enabled: true, min_minutes: 5, max_minutes: 5, greet_on_start: true, last_seen: None }
     }
 }
 

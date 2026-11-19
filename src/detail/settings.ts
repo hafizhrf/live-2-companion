@@ -3,6 +3,8 @@
 // voice engine restarts with a new setup, the widget updates its FPS/size/pillow live.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { claudeRow, type ClaudeStatus } from "./welcome";
 
 /** The parts of config.json the settings touch (camelCase, as stored). */
 interface Config {
@@ -29,7 +31,7 @@ interface Config {
     muted: boolean;
     params: Record<string, unknown>;
   };
-  idle: { enabled: boolean; minMinutes: number; maxMinutes: number };
+  idle: { enabled: boolean; minMinutes: number; maxMinutes: number; greetOnStart: boolean };
   palette: { position: "top" | "bottom" };
 }
 
@@ -63,7 +65,8 @@ type Row =
   | { kind: "list"; label: string; desc?: string; placeholder?: string; get: (c: Config) => string[]; set: (v: string[]) => Patch }
   | { kind: "shortcut"; label: string; desc?: string; get: (c: Config) => string; set: (v: string) => Patch }
   | { kind: "buttons"; label: string; desc?: string; buttons: { label: string; run: () => Promise<unknown> }[] }
-  | { kind: "engine"; label: string };
+  | { kind: "engine"; label: string }
+  | { kind: "claude" };
 
 /** Voice engine install state (voice_setup.rs). */
 interface EngineState {
@@ -94,6 +97,13 @@ const SECTIONS: Section[] = [
     title: "General",
     rows: [
       { kind: "autostart", label: "Start with Windows", desc: "Huohuo appears when you log in." },
+      {
+        kind: "toggle",
+        label: "Greet me when she starts",
+        desc: "A hello that fits the time of day and how long you were away.",
+        get: (c) => c.idle.greetOnStart,
+        set: (v) => ({ idle: { greetOnStart: v } }),
+      },
       {
         kind: "toggle",
         label: "Idle chatter",
@@ -150,6 +160,7 @@ const SECTIONS: Section[] = [
   {
     title: "Claude",
     rows: [
+      { kind: "claude" },
       {
         kind: "text",
         label: "Fast model",
@@ -335,6 +346,26 @@ const SECTIONS: Section[] = [
 
 let view: SettingsView | null = null;
 let engine: EngineState | null = null;
+let claude: ClaudeStatus | null = null;
+
+async function checkClaude(): Promise<void> {
+  claude = null;
+  render();
+  claude = await invoke<ClaudeStatus>("claude_check");
+  render();
+}
+
+/** Point the app at a GPT-SoVITS folder the user already has. */
+async function useExistingEngine(): Promise<void> {
+  const picked = await openDialog({ directory: true, title: "Your GPT-SoVITS folder (with api_v2.py)" });
+  if (typeof picked !== "string") return;
+  try {
+    await invoke("voice_setup_use_existing", { dir: picked });
+    toast("Saved");
+  } catch (err) {
+    toast(String(err), true);
+  }
+}
 let root: HTMLElement;
 let toastEl: HTMLElement;
 let toastTimer: number | undefined;
@@ -519,6 +550,8 @@ function control(row: Row, c: Config): HTMLElement {
       });
       return b;
     }
+    case "claude":
+      return claudeRow(claude, () => void checkClaude());
     case "engine": {
       const wrap = el("div", "engine");
       const e = engine;
@@ -541,6 +574,12 @@ function control(row: Row, c: Config): HTMLElement {
         wrap.append(el("span", "engine-ok", "Installed"));
       } else if (e.phase !== "unsupported") {
         wrap.append(button(e.phase === "error" ? "Retry" : e.message ? "Resume" : "Install", "voice_setup_start", true));
+      }
+      if (e.phase !== "downloading" && e.phase !== "extracting" && e.phase !== "checking") {
+        const existing = el("button", "btn", e.phase === "ready" ? "Change…" : "Use existing…");
+        existing.title = "Use a GPT-SoVITS folder you already have";
+        existing.addEventListener("click", () => void useExistingEngine());
+        wrap.append(existing);
       }
       return wrap;
     }
@@ -576,6 +615,10 @@ function render(): void {
     body.append(el("h2", "settings-title", section.title));
     const card = el("div", "card");
     for (const row of section.rows) {
+      if (row.kind === "claude") {
+        card.append(claudeRow(claude, () => void checkClaude()));
+        continue;
+      }
       const wide = row.kind === "list" || row.kind === "text";
       const line = el("div", `row${wide ? " wide" : ""}`);
       const text = el("div", "row-text");
@@ -597,7 +640,9 @@ function render(): void {
   cfgLink.addEventListener("click", () => void open("config").catch((e) => toast(String(e), true)));
   const pos = el("button", "link", "Reset her position");
   pos.addEventListener("click", () => void invoke("reset_position"));
-  about.append(cfgLink, pos);
+  const setup = el("button", "link", "Run setup again");
+  setup.addEventListener("click", () => window.dispatchEvent(new Event("l2c:run-setup")));
+  about.append(cfgLink, pos, setup);
   body.append(about);
 
   root.replaceChildren(body, toastEl);
@@ -610,6 +655,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
   view = await invoke<SettingsView>("settings_get");
   engine = await invoke<EngineState>("voice_setup_status");
   render();
+  void checkClaude();
   await listen<EngineState>("voice:setup", (e) => {
     engine = e.payload;
     render();

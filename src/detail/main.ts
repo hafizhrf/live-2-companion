@@ -2,7 +2,10 @@
 // answers rendered as markdown, a composer to ask from here, and the laptop access picker.
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+
+const SETUP_MIN_W = 460;
+const SETUP_MIN_H = 640;
 import { mountSettings, refreshSettings } from "./settings";
 import { showWelcome } from "./welcome";
 import { invoke } from "@tauri-apps/api/core";
@@ -408,6 +411,39 @@ log.addEventListener("click", (e) => {
   }
 });
 
+let setupOpen = false;
+
+/** The setup screen needs room: a minimum size while it shows, the chat minimum after. */
+async function fitSetupWindow(setup: boolean): Promise<void> {
+  const win = getCurrentWindow();
+  const [minW, minH] = setup ? [SETUP_MIN_W, SETUP_MIN_H] : [340, 320];
+  await win.setMinSize(new LogicalSize(minW, minH));
+  if (setup && (window.innerWidth < minW || window.innerHeight < minH)) {
+    await win.setSize(new LogicalSize(Math.max(window.innerWidth, minW), Math.max(window.innerHeight, minH)));
+  }
+}
+
+async function runSetup(): Promise<void> {
+  if (setupOpen) return;
+  setupOpen = true;
+  if (!settingsPane.hidden) await showSettings(false);
+  const welcome = $<HTMLElement>("welcome");
+  document.body.classList.add("welcome-view");
+  welcome.hidden = false;
+  await fitSetupWindow(true);
+  await showWelcome(welcome);
+  welcome.hidden = true;
+  document.body.classList.remove("welcome-view");
+  await fitSetupWindow(false);
+  setupOpen = false;
+  const after = await invoke<{ phase: string }>("voice_setup_status");
+  if (after.phase !== "idle" && after.phase !== "ready") {
+    showNotice("Downloading my voice in the background. Progress: Settings → Voice.", [
+      { label: "Show", run: () => void showSettings(true) },
+    ], 10000);
+  }
+}
+
 async function boot(): Promise<void> {
   await brain.on.entry(upsert);
   await brain.on.approval((a) => {
@@ -426,22 +462,19 @@ async function boot(): Promise<void> {
   approvals = snapshot.approvals;
   snapshot.entries.forEach(upsert);
 
-  // First run: the voice setup screen comes first.
+  // First run: the setup screen comes first (also from Settings → Run setup again).
+  // Right after installing, the core says which guide to open (the installer's choices).
+  const guide = await invoke<"setup" | "voice" | null>("startup_guide");
   const setup = await invoke<{ needsChoice: boolean; phase: string }>("voice_setup_status");
-  if (setup.needsChoice) {
-    const welcome = $<HTMLElement>("welcome");
-    document.body.classList.add("welcome-view");
-    welcome.hidden = false;
-    await showWelcome(welcome);
-    welcome.hidden = true;
-    document.body.classList.remove("welcome-view");
-    const after = await invoke<{ phase: string }>("voice_setup_status");
-    if (after.phase !== "idle" && after.phase !== "ready") {
-      showNotice("Downloading my voice in the background. Progress: Settings → Voice.", [
-        { label: "Show", run: () => void showSettings(true) },
-      ], 10000);
-    }
+  if (guide === "setup" || setup.needsChoice) await runSetup();
+  else if (guide === "voice") {
+    await showSettings(true);
+    [...document.querySelectorAll<HTMLElement>(".settings-title")]
+      .find((h) => h.textContent === "Voice")
+      ?.scrollIntoView({ block: "start" });
+    showNotice("Thanks for installing! I'm downloading my voice now: progress is right here. I use subtitles until it's done.", [], 12000);
   }
+  window.addEventListener("l2c:run-setup", () => void runSetup());
   applyStatus(snapshot.status);
   showAttachment(snapshot.attachment);
   input.focus();

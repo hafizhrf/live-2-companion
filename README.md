@@ -32,8 +32,13 @@ pnpm tauri build                    # installer (Windows: per-user NSIS setup .e
 
 ## Installer (Windows)
 `pnpm tauri build` produces `src-tauri/target/release/bundle/nsis/Live2Companion_<version>_x64-setup.exe`.
-It installs for the current user (no admin), bundles the Huohuo model and her voice clip, and
-starts the app at the end: the first-run screen then sets up her voice (see Voice). Share it only
+It installs for the current user (no admin) and bundles the Huohuo model and her voice clip.
+Two extra installer pages set her up: **Claude Code** (checks it is installed and signed in, with
+Install / Sign in / Check again) and **Voice** (install it into a folder of your choice, use an
+existing GPT-SoVITS folder, or no voice; shows the GPU and free space). The app applies that
+choice on first start, downloads the voice in the background, and opens its setup guide while the
+voice is not ready yet. The pages live in `src-tauri/nsis/companion.nsh`; `src-tauri/nsis/installer.nsi`
+is Tauri's template with two added lines (re-copy it when upgrading Tauri). Share it only
 with people you trust: the model is © miHoYo, personal use only.
 Quit the dev app before starting the installed one: only one instance runs at a time.
 
@@ -94,10 +99,15 @@ app manages: started when she appears, killed on Gaming Mode or Quit (frees its 
 Her reference clip and its transcript ship with the app (`src-tauri/resources/voice`).
 
 **Setup is automatic.** On first run the conversation window opens on a setup screen:
+- **Claude (her brain)**: checks that Claude Code is installed and signed in
+  (`claude auth status`), with one-click **Install Claude Code** (PowerShell runs the official
+  installer) and **Sign in** (`claude auth login`). Also in Settings → Claude.
 - **Install my voice**: checks the NVIDIA GPU, lets you pick the folder (default below), then
   downloads the official Windows package in the background (RTX 50 series: the CUDA 12.8
   `nvidia50` build, others: the standard build; about 9 GB, resumable), unpacks it, writes the
   inference config and starts her voice. She uses subtitles until it is ready.
+- **I already have GPT-SoVITS**: pick your folder (the Windows package, with `api_v2.py`);
+  nothing is downloaded. Also in Settings → Voice → Use existing….
 - **No voice (lighter)**: subtitles only, nothing downloaded. For weaker laptops.
 
 Either way, **Settings → Voice** can install it later, show the download progress (pause and

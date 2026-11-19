@@ -71,10 +71,33 @@ pub fn engine_dir(app: &AppHandle, cfg: &TtsCfg) -> PathBuf {
 pub fn default_engine_dir(app: &AppHandle) -> PathBuf {
     if cfg!(debug_assertions) {
         // Dev: inside the repo, next to src-tauri (gitignored).
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("engine").join("gpt-sovits")
+        tidy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("engine").join("gpt-sovits"))
     } else {
         app.path().app_local_data_dir().unwrap_or_else(|_| std::env::temp_dir()).join("gpt-sovits")
     }
+}
+
+/// `d:\src-tauri\..\engine` → `D:\engine` (for display and comparisons; no disk access).
+fn tidy(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            Component::Prefix(prefix) => {
+                let p = prefix.as_os_str().to_string_lossy();
+                out.push(match p.split_once(':') {
+                    Some((drive, rest)) if drive.len() == 1 => format!("{}:{rest}", drive.to_ascii_uppercase()),
+                    _ => p.into_owned(),
+                });
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// The reference clip: `tts.refAudio`, or the one bundled with the app.
@@ -139,25 +162,29 @@ impl VoiceSetup {
         st
     }
 
-    /// At startup. Returns true when the first-run choice is still open (show the setup screen).
-    /// An engine that is already there counts as chosen; an interrupted install resumes.
-    pub fn on_startup(&self, app: &AppHandle) -> bool {
+    /// At startup: apply the installer's choice (first start after installing), resume an
+    /// interrupted download, and say which guide the conversation window should open with:
+    /// "setup" (the setup screen), "voice" (Settings → Voice with the download progress), or none.
+    pub fn on_startup(&self, app: &AppHandle) -> Option<&'static str> {
+        let fresh = apply_installer_choice(app);
         let config = app.state::<ConfigState>();
         let cfg = config.snapshot().tts;
         if installed(&engine_dir(app, &cfg)) {
             if !cfg.setup_done {
                 config.update(|c| c.tts.setup_done = true);
             }
-            return false;
+            return None;
         }
         if !cfg.setup_done {
-            return true;
+            return Some("setup");
         }
         let pending = engine_dir(app, &cfg).parent().is_some_and(|p| p.join(".voice-setup").is_dir());
-        if cfg.enabled && pending {
-            self.start(app); // resume the download
+        if cfg.enabled && (pending || fresh) {
+            self.start(app); // the installer's "install her voice", or resume a download
+            return fresh.then_some("voice");
         }
-        false
+        // Just installed without a voice: show the guide once (Claude status, add a voice later).
+        fresh.then_some("setup")
     }
 
     pub fn start(&self, app: &AppHandle) {
@@ -433,6 +460,65 @@ fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// install-setup.json as the installer wrote it: UTF-16 LE with a BOM (NSIS
+/// FileWriteUTF16LE), or UTF-8.
+fn decode_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The installer's voice page writes install-setup.json into the config folder; apply it once.
+/// Returns true when there was one (the first start after installing).
+fn apply_installer_choice(app: &AppHandle) -> bool {
+    let Ok(dir) = app.path().app_config_dir() else { return false };
+    let path = dir.join("install-setup.json");
+    let Ok(bytes) = std::fs::read(&path) else { return false };
+    let _ = std::fs::remove_file(&path);
+    let choice: serde_json::Value = serde_json::from_str(&decode_text(&bytes)).unwrap_or_default();
+    let field = |k: &str| choice[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let config = app.state::<ConfigState>();
+    match field("voice").as_deref() {
+        Some("install") => {
+            let dir = field("installDir").filter(|d| tidy(Path::new(d)) != tidy(&default_engine_dir(app)));
+            config.update(|c| {
+                c.tts.engine_dir = dir;
+                c.tts.enabled = true;
+                c.tts.setup_done = true;
+            });
+        }
+        Some("existing") => {
+            let usable = field("existingDir").filter(|d| voice_setup_check_dir(d.clone()).is_none());
+            if let Some(dir) = &usable {
+                let _ = ensure_engine_config(Path::new(dir));
+            }
+            config.update(|c| {
+                c.tts.setup_done = usable.is_some(); // unusable: ask again in the app
+                c.tts.enabled = usable.is_some();
+                c.tts.engine_dir = usable;
+            });
+        }
+        Some("none") => config.update(|c| {
+            c.tts.enabled = false;
+            c.tts.setup_done = true;
+        }),
+        _ => return false,
+    }
+    config.flush();
+    true
+}
+
+/// Which guide the conversation window should open with (set at startup, read once).
+pub static STARTUP_GUIDE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+#[tauri::command]
+pub fn startup_guide() -> Option<&'static str> {
+    STARTUP_GUIDE.lock().unwrap().take()
+}
+
 fn needs_choice(app: &AppHandle) -> bool {
     let cfg = app.state::<ConfigState>().snapshot().tts;
     !cfg.setup_done && !installed(&engine_dir(app, &cfg))
@@ -466,6 +552,46 @@ pub async fn voice_setup_probe(app: AppHandle, dir: Option<String>) -> Probe {
         default_dir: default_dir.display().to_string(),
         needed: (size as f64 * SPACE_FACTOR) as u64,
     }
+}
+
+/// Is `dir` a usable GPT-SoVITS folder? Returns why not, or None when it is fine.
+#[tauri::command]
+pub fn voice_setup_check_dir(dir: String) -> Option<String> {
+    let path = PathBuf::from(&dir);
+    if !path.join("api_v2.py").is_file() {
+        return Some("This folder has no api_v2.py. Pick the GPT-SoVITS folder itself.".into());
+    }
+    if cfg!(windows) && !path.join("runtime").join("python.exe").is_file() {
+        return Some("No runtime\\python.exe here. Use the Windows package of GPT-SoVITS (or set tts.python in config.json).".into());
+    }
+    None
+}
+
+/// Use a GPT-SoVITS folder the user already has: no download.
+#[tauri::command]
+pub fn voice_setup_use_existing(app: AppHandle, dir: String) -> Result<(), String> {
+    if let Some(problem) = voice_setup_check_dir(dir.clone()) {
+        return Err(problem);
+    }
+    ensure_engine_config(Path::new(&dir)).map_err(|e| e.to_string())?;
+    let config = app.state::<ConfigState>();
+    config.update(|c| {
+        c.tts.engine_dir = Some(dir);
+        c.tts.enabled = true;
+        c.tts.setup_done = true;
+    });
+    config.flush();
+    let tts = app.state::<Tts>();
+    tts.stop();
+    tts.warm(&app);
+    let setup = app.state::<VoiceSetup>();
+    setup.set(&app, |s| {
+        s.phase = "ready";
+        s.message = None;
+    });
+    let _ = app.emit("tts:settings", crate::tts_settings_of(&app, &config.snapshot()));
+    let _ = app.emit("settings:changed", crate::settings::view_of(&app));
+    Ok(())
 }
 
 /// The first-run choice (also usable later): install her voice (into `dir`, or the default
@@ -526,6 +652,26 @@ mod tests {
             assert_eq!(resp.into_body().read_to_vec().unwrap().len(), 1000);
         }
         assert!(ureq::get(SEVEN_ZR).call().unwrap().status().is_success());
+    }
+
+    #[test]
+    fn decodes_the_installer_choice() {
+        let json = r#"{"voice":"install","installDir":"E:\\Ä\\gpt-sovits"}"#;
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(json.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(decode_text(&utf16), json);
+        assert_eq!(decode_text(json.as_bytes()), json);
+        let v: serde_json::Value = serde_json::from_str(&decode_text(&utf16)).unwrap();
+        assert_eq!(v["installDir"], "E:\\Ä\\gpt-sovits");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn tidy_paths() {
+        assert_eq!(
+            tidy(Path::new(r"d:\Kerja\Kyou\companion\src-tauri\..\engine\gpt-sovits")),
+            PathBuf::from(r"D:\Kerja\Kyou\companion\engine\gpt-sovits")
+        );
     }
 
     #[test]

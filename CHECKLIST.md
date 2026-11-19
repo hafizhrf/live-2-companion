@@ -105,6 +105,9 @@ Eyes ([screen.rs](src-tauri/src/screen.rs), [mcp.rs](src-tauri/src/mcp.rs)):
 - [x] Ask palette position setting: top (default) or bottom above the taskbar (`palette.position`); it grows away from its anchored edge
 - [x] Voice engine in the repo (`engine/gpt-sovits`, gitignored) and the reference clip bundled (`src-tauri/resources/voice`); paths resolve to defaults
 - [x] Voice setup ([voice_setup.rs](src-tauri/src/voice_setup.rs)): first-run screen (install with folder choice, or no voice for weaker PCs); GPU detection picks the nvidia50 / standard package; resumable download with progress, `tar` / `7zr` extraction, config written, engine started; Settings → Voice to install later, pause/resume (online test: sizes, HTTP 206 resume, 7zr)
+- [x] Setup screen also checks Claude Code (installed + `claude auth status` loggedIn) with Install / Sign in / Check again, and offers "I already have GPT-SoVITS" (folder validated: api_v2.py + runtime\python.exe); both also in Settings
+- [x] Installer pages (custom NSIS template + `companion.nsh`): Claude Code check / install / sign in, and the voice choice (install + folder + free space, existing folder validated, or none); saved to install-setup.json (UTF-16) and applied on first start, which opens the setup guide (or Settings → Voice with the download) while the voice is not ready
+- [x] Start-up greeting: Claude-written (time of day, how long since last seen, active app; Fast, no tools) or a local line without Claude; Settings → General toggle
 - [x] Roleplay `*actions*`: never spoken (stripped from JP), shown in italics
 - [ ] Optional passive screen watch (interval-based, **off by default**, uses quota)
 

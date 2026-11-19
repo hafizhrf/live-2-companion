@@ -1,4 +1,5 @@
 mod brain;
+mod claude_check;
 mod clickthrough;
 mod config;
 mod gamedetect;
@@ -69,6 +70,7 @@ fn widget_ready(window: WebviewWindow, geometry: tauri::State<'_, Geometry>) -> 
     window.show().map_err(|e| e.to_string())?;
     window::stay_below_taskbar(&window.as_ref().window());
     geometry.track(&window); // starts the cursor poller
+    idle::greet_on_start(window.app_handle()); // once per app start
     // Load the voice now (~45 s cold start) so her first answer is not silent for that long.
     let app = window.app_handle().clone();
     std::thread::spawn(move || app.state::<Tts>().warm(&app));
@@ -246,6 +248,7 @@ async fn close_detail(app: AppHandle) {
 pub fn quit(app: &AppHandle) {
     app.state::<Brain>().stop(app);
     app.state::<Tts>().stop();
+    idle::mark_seen(app);
     if let Some(w) = app.get_webview_window(window::MAIN) {
         window::remember_position(app, &w.as_ref().window());
     }
@@ -385,13 +388,15 @@ pub fn run() {
             clickthrough::spawn(handle.clone());
             // First run: open the conversation window on the voice setup screen (install her
             // voice, or none for weaker PCs). An interrupted install resumes on its own.
-            if handle.state::<voice_setup::VoiceSetup>().on_startup(&handle) {
+            if let Some(guide) = handle.state::<voice_setup::VoiceSetup>().on_startup(&handle) {
+                *voice_setup::STARTUP_GUIDE.lock().unwrap() = Some(guide);
                 let app = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(1500));
                     let _ = window::open_detail(&app);
                 });
             }
+            idle::record_start(&handle);
             idle::spawn(handle.clone());
             idle::spawn_away_watcher(handle.clone());
             gamedetect::spawn(handle);
@@ -439,6 +444,12 @@ pub fn run() {
             voice_setup::voice_setup_cancel,
             voice_setup::voice_setup_probe,
             voice_setup::voice_setup_choose,
+            voice_setup::voice_setup_check_dir,
+            voice_setup::voice_setup_use_existing,
+            voice_setup::startup_guide,
+            claude_check::claude_check,
+            claude_check::claude_login,
+            claude_check::claude_install,
             snip::snip_image,
             snip::snip_ready,
             snip::snip_finish,

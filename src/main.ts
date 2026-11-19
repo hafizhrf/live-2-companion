@@ -20,6 +20,7 @@ import {
   StareDetector,
   PatDetector,
   TapStreak,
+  greetingLines,
   pick,
   startSleepiness,
 } from "./easter";
@@ -327,6 +328,11 @@ async function boot(): Promise<void> {
     pats.reset();
   };
   await listen("easter:welcome-back", () => eggSay(LINES.welcomeBack, "happy"));
+  // Start-up greeting when Claude is not ready (otherwise Claude writes it).
+  await listen<{ awaySecs: number | null }>("easter:greet", ({ payload }) => {
+    const lines = greetingLines(payload.awaySecs);
+    eggSay(lines, lines === LINES.greetNight ? "sleepy" : "happy");
+  });
   // Easter egg: sleepier the later it gets; nods off now and then deep in the night.
   startSleepiness({
     setDrowsiness: (level) => stage.setDrowsiness(level),

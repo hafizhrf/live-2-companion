@@ -1,5 +1,7 @@
-// First-run setup (in the conversation window): install Huohuo's voice — choosing where — or go
-// without a voice on a weaker PC. Either way it can be changed later in Settings → Voice.
+// First-run setup (in the conversation window):
+// 1. Claude (her brain): installed and signed in? One click to install or sign in.
+// 2. Her voice: install it (choosing where), use a GPT-SoVITS folder you already have, or go
+//    without a voice on a weaker PC. Everything can be changed later in Settings.
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -11,6 +13,15 @@ interface Probe {
   needed: number;
 }
 
+export interface ClaudeStatus {
+  installed: boolean;
+  path: string | null;
+  version: string | null;
+  loggedIn: boolean;
+}
+
+type VoiceChoice = "install" | "existing" | "none";
+
 const gb = (n: number) => `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} GB`;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -20,86 +31,177 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return node;
 }
 
-/** Show the setup screen in `root`; resolves once the user has chosen. */
+function button(label: string, onClick: () => void, cls = "btn"): HTMLButtonElement {
+  const b = el("button", cls, label);
+  b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    onClick();
+  });
+  return b;
+}
+
+/** "Claude: ✓ signed in" row with install / sign-in / re-check actions. Shared with Settings. */
+export function claudeRow(status: ClaudeStatus | null, recheck: () => void): HTMLElement {
+  const row = el("div", "claude-row");
+  const text = el("div", "claude-text");
+  const actions = el("div", "claude-actions");
+  if (!status) {
+    text.append(el("span", "claude-state", "Checking Claude…"));
+  } else if (status.installed && status.loggedIn) {
+    text.append(el("span", "claude-state ok", "✓ Claude Code is ready"), el("span", "claude-sub", status.version ?? ""));
+  } else if (status.installed) {
+    text.append(
+      el("span", "claude-state warn", "Claude Code is installed, but not signed in"),
+      el("span", "claude-sub", "Sign in with your Claude account. A terminal opens; come back and press Check again."),
+    );
+    actions.append(button("Sign in", () => void invoke("claude_login"), "btn allow"), button("Check again", recheck));
+  } else {
+    text.append(
+      el("span", "claude-state bad", "Claude Code is not installed"),
+      el("span", "claude-sub", "I think with Claude Code on your account. Install it (PowerShell opens the official installer), then sign in."),
+    );
+    actions.append(button("Install Claude Code", () => void invoke("claude_install"), "btn allow"), button("Check again", recheck));
+  }
+  row.append(text, actions);
+  return row;
+}
+
+/** Show the setup screen in `root`; resolves once the user has made their choice. */
 export async function showWelcome(root: HTMLElement): Promise<void> {
-  let dir: string | null = null; // null = default location
-  let install = true;
-  let probe = await invoke<Probe>("voice_setup_probe", { dir });
-  if (!probe.gpu) install = false;
+  let installDir: string | null = null; // null = default location
+  let existingDir: string | null = null;
+  let existingProblem: string | null = null;
+  let probe = await invoke<Probe>("voice_setup_probe", { dir: null });
+  let choice: VoiceChoice = probe.gpu ? "install" : "none";
+  let claude: ClaudeStatus | null = null;
 
   return new Promise<void>((resolve) => {
+    const recheck = async () => {
+      claude = null;
+      render();
+      claude = await invoke<ClaudeStatus>("claude_check");
+      render();
+    };
+
+    const option = (value: VoiceChoice, title: string, desc: string, extra: HTMLElement[] = [], disabled = false) => {
+      const opt = el("button", `welcome-option${choice === value ? " on" : ""}`);
+      opt.disabled = disabled;
+      opt.append(el("span", "radio"), el("span", "opt-title", title), el("span", "opt-desc", desc), ...extra);
+      opt.addEventListener("click", () => {
+        choice = value;
+        render();
+      });
+      return opt;
+    };
+
+    const pickFolder = async (title: string, defaultPath?: string) => {
+      const picked = await open({ directory: true, defaultPath, title });
+      return typeof picked === "string" ? picked : null;
+    };
+
     const render = () => {
       const body = el("div", "welcome-body");
       const mark = el("div", "empty-mark");
       mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></svg>';
-      body.append(
-        mark,
-        el("h1", "welcome-title", "Hi! I'm Huohuo."),
-        el("p", "welcome-lead", "Before we start: should I talk out loud? My voice runs on your graphics card."),
-      );
+      body.append(mark, el("h1", "welcome-title", "Hi! I'm Huohuo."), el("p", "welcome-lead", "Two quick things before we start."));
 
+      // 1. Claude
+      body.append(el("h2", "welcome-step", "1 · My brain (Claude)"), claudeRow(claude, () => void recheck()));
+
+      // 2. Voice
+      body.append(el("h2", "welcome-step", "2 · My voice"));
       const gpu = el("div", `welcome-gpu${probe.gpu ? "" : " none"}`);
       gpu.textContent = probe.gpu ? `Graphics card: ${probe.gpu}` : "No NVIDIA graphics card found. My voice needs one, so I'll use subtitles.";
       body.append(gpu);
 
-      // Option 1: install
       const enough = probe.free === null || probe.free >= probe.needed;
-      const opt1 = el("button", `welcome-option${install ? " on" : ""}`);
-      opt1.disabled = !probe.gpu;
-      opt1.append(
-        el("span", "radio"),
-        el("span", "opt-title", "Install my voice"),
-        el("span", "opt-desc", `About 9 GB download, about ${gb(probe.needed)} free space needed while unpacking. Downloads in the background; I use subtitles until it's ready.`),
-      );
-      opt1.addEventListener("click", () => {
-        install = true;
-        render();
-      });
+      const installExtra: HTMLElement[] = [];
       if (probe.gpu) {
         const where = el("div", "welcome-where");
         const path = el("code", "", probe.dir);
-        const change = el("button", "btn", "Change…");
-        change.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const picked = await open({ directory: true, defaultPath: probe.dir, title: "Where should Huohuo's voice go?" });
-          if (typeof picked !== "string") return;
-          dir = /gpt-sovits[\\/]?$/i.test(picked) ? picked : `${picked.replace(/[\\/]$/, "")}\\gpt-sovits`;
-          probe = await invoke<Probe>("voice_setup_probe", { dir });
-          install = true;
-          render();
-        });
-        where.append(path, change);
-        const space = el(
-          "div",
-          `welcome-space${enough ? "" : " low"}`,
-          probe.free === null ? "" : `${gb(probe.free)} free here${enough ? "" : " — not enough, pick another drive"}`,
+        path.title = probe.dir;
+        where.append(
+          path,
+          button("Change…", async () => {
+            const picked = await pickFolder("Where should Huohuo's voice go?", probe.dir);
+            if (!picked) return;
+            installDir = /gpt-sovits[\\/]?$/i.test(picked) ? picked : `${picked.replace(/[\\/]$/, "")}\\gpt-sovits`;
+            probe = await invoke<Probe>("voice_setup_probe", { dir: installDir });
+            choice = "install";
+            render();
+          }),
         );
-        opt1.append(where, space);
+        installExtra.push(
+          where,
+          el("div", `welcome-space${enough ? "" : " low"}`, probe.free === null ? "" : `${gb(probe.free)} free here${enough ? "" : ": not enough, pick another drive"}`),
+        );
       }
-
-      // Option 2: no voice
-      const opt2 = el("button", `welcome-option${install ? "" : " on"}`);
-      opt2.append(
-        el("span", "radio"),
-        el("span", "opt-title", "No voice (lighter)"),
-        el("span", "opt-desc", "For weaker laptops: subtitles only, no download. You can install my voice later in Settings → Voice."),
+      body.append(
+        option(
+          "install",
+          "Install my voice",
+          `About 9 GB download, about ${gb(probe.needed)} free space needed while unpacking. Downloads in the background; I use subtitles until it's ready.`,
+          installExtra,
+          !probe.gpu,
+        ),
       );
-      opt2.addEventListener("click", () => {
-        install = false;
-        render();
-      });
 
-      const go = el("button", "btn allow welcome-go", install ? "Install and start" : "Start without voice");
-      go.disabled = install && (!probe.gpu || !enough);
+      const existingExtra: HTMLElement[] = [];
+      const where = el("div", "welcome-where");
+      const chosen = el("code", "", existingDir ?? "No folder chosen");
+      chosen.title = existingDir ?? "";
+      where.append(
+        chosen,
+        button("Choose…", async () => {
+          const picked = await pickFolder("Your GPT-SoVITS folder (with api_v2.py)", existingDir ?? undefined);
+          if (!picked) return;
+          existingDir = picked;
+          existingProblem = await invoke<string | null>("voice_setup_check_dir", { dir: picked });
+          choice = "existing";
+          render();
+        }),
+      );
+      existingExtra.push(where);
+      if (existingDir) {
+        existingExtra.push(el("div", `welcome-space${existingProblem ? " low" : ""}`, existingProblem ?? "✓ GPT-SoVITS found"));
+      }
+      body.append(
+        option(
+          "existing",
+          "I already have GPT-SoVITS",
+          "Use your own GPT-SoVITS folder (the Windows package): nothing is downloaded.",
+          existingExtra,
+          !probe.gpu,
+        ),
+      );
+
+      body.append(
+        option("none", "No voice (lighter)", "For weaker laptops: subtitles only, no download. You can add my voice later in Settings → Voice."),
+      );
+
+      const label = choice === "install" ? "Install and start" : choice === "existing" ? "Use this folder and start" : "Start without voice";
+      const go = el("button", "btn allow welcome-go", label);
+      go.disabled =
+        (choice === "install" && (!probe.gpu || !enough)) || (choice === "existing" && (!existingDir || !!existingProblem));
       go.addEventListener("click", async () => {
         go.disabled = true;
-        await invoke("voice_setup_choose", { install, dir });
-        resolve();
+        try {
+          if (choice === "existing") await invoke("voice_setup_use_existing", { dir: existingDir });
+          else await invoke("voice_setup_choose", { install: choice === "install", dir: installDir });
+          resolve();
+        } catch (err) {
+          existingProblem = String(err);
+          render();
+        }
       });
-
-      body.append(opt1, opt2, go);
+      body.append(go);
+      if (claude && !(claude.installed && claude.loggedIn)) {
+        body.append(el("p", "welcome-note", "You can start now and finish the Claude setup later; I just can't answer until then."));
+      }
       root.replaceChildren(body);
     };
+
     render();
+    void recheck();
   });
 }

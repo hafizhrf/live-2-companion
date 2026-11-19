@@ -142,11 +142,45 @@ export const LINES = {
     { en: "Oh, you're back! I was starting to get lonely…", jp: "あ、おかえりなさい！ちょっと寂しくなってきたところでした…" },
     { en: "Welcome back~ Did you have a good break?", jp: "おかえりなさい〜。いい休憩できましたか？" },
   ],
+  greetMorning: [
+    { en: "Good morning! Did you sleep well?", jp: "おはようございます！よく眠れましたか？" },
+    { en: "Morning~ Let's do our best today, okay?", jp: "おはようございます〜。今日も一緒に頑張りましょうね？" },
+  ],
+  greetDay: [
+    { en: "Hello! I'm here if you need me.", jp: "こんにちは！何かあったら呼んでくださいね。" },
+    { en: "Oh, hi! I was waiting for you.", jp: "あ、こんにちは！待ってましたよ。" },
+  ],
+  greetEvening: [
+    { en: "Good evening! How was your day?", jp: "こんばんは！今日はどうでしたか？" },
+    { en: "Evening already… you worked hard today.", jp: "もう夕方ですね…今日もお疲れさまです。" },
+  ],
+  greetNight: [
+    { en: "Still up this late…? I'll keep you company.", jp: "こんな遅くまで…？私がそばにいますね。" },
+    { en: "It's really late… don't stay up too long, okay?", jp: "もうすごく遅いですよ…あまり夜更かししないでくださいね？" },
+  ],
+  greetLongAway: [
+    { en: "You're back! I missed you, you know…", jp: "おかえりなさい！ずっと寂しかったんですよ…" },
+    { en: "It's been days… I'm so glad you came back!", jp: "何日ぶりでしょう…戻ってきてくれて嬉しいです！" },
+  ],
+  greetFirst: [
+    { en: "H-hello! I'm Huohuo. Nice to meet you… I'll do my best!", jp: "は、はじめまして！フォフォです。よろしくお願いします…頑張ります！" },
+  ],
   bedtime: [
     { en: "It's past two… please go to sleep soon, okay?", jp: "もう二時を過ぎてますよ…そろそろ寝てくださいね？" },
     { en: "Even Tail is asleep already… shouldn't you rest too?", jp: "尻尾さんももう寝ちゃいました…あなたも休みませんか？" },
   ],
 } satisfies Record<string, Say[]>;
+
+/** A local start-up greeting (when Claude is not ready): time of day and how long they were away. */
+export function greetingLines(awaySecs: number | null, date = new Date()): Say[] {
+  if (awaySecs === null) return LINES.greetFirst;
+  if (awaySecs >= 2 * 86_400) return LINES.greetLongAway;
+  const h = date.getHours();
+  if (h >= 5 && h < 11) return LINES.greetMorning;
+  if (h >= 11 && h < 17) return LINES.greetDay;
+  if (h >= 17 && h < 22) return LINES.greetEvening;
+  return LINES.greetNight;
+}
 
 // ---------------------------------------------------------------- pats & pokes
 
