@@ -16,14 +16,24 @@ const HOLD_PER_CHAR_MS = 38;
 const MORE_HOLD_MS = 12000;
 const SWAP_MS = 140;
 const HEIGHT_MS = 380;
+/** Gap kept between the bubble and the edge of the screen/window (CSS px). */
+const EDGE_MARGIN = 10;
 
 export interface Anchor {
   x: number;
   y: number;
 }
 
+/** A line to show; `voicedMs` = length of its audio (the words are revealed along with it). */
+interface Line {
+  text: string;
+  voicedMs?: number;
+}
+
 export class Bubble {
-  private queue: string[] = [];
+  private queue: Line[] = [];
+  /** The line on screen is voiced: the next voiced line replaces it as soon as it is revealed. */
+  private currentVoiced = false;
   private timers: number[] = [];
   /** Moves on to the next line (or hides); kept apart so re-scheduling never stops a reveal. */
   private advanceTimer: number | undefined;
@@ -58,26 +68,42 @@ export class Bubble {
     this.anchor = anchor;
     // Follow the resolution of the display she is on (1080 px tall = 1), not her own size.
     const ui = Math.min(Math.max(window.screen.height / 1080, 0.85), 2);
-    const w = Math.min(340 * ui, window.innerWidth - 24);
-    const left = Math.min(Math.max(anchor.x - w / 2, 12), window.innerWidth - 12 - w);
+
+    // Keep the bubble on the visible part of the display: the window may hang off the left or
+    // right edge of the screen when she is dragged against it.
+    const scr = window.screen as Screen & { availLeft?: number };
+    const screenLeft = (scr.availLeft ?? 0) - window.screenX;
+    const visLeft = Math.max(0, screenLeft) + EDGE_MARGIN;
+    const visRight = Math.min(window.innerWidth, screenLeft + scr.availWidth) - EDGE_MARGIN;
+    const w = Math.max(Math.min(340 * ui, visRight - visLeft), 120);
+    const left = Math.min(Math.max(anchor.x - w / 2, visLeft), visRight - w);
+
+    // The tail points at her head but stays on the straight part of the bottom edge, clear of
+    // the rounded corners (radius 1.2em of a 13.5px font, plus half the tail's width).
+    const inset = (13.5 * 1.2 + 13.5 * 0.52 + 4) * ui;
+    const tailX = Math.min(Math.max(anchor.x - left, inset), w - inset);
+
     const css = document.documentElement.style;
     css.setProperty("--ui", ui.toFixed(3));
     css.setProperty("--anchor-bottom", `${Math.max(window.innerHeight - anchor.y + 6, 0)}px`);
-    css.setProperty("--anchor-x", `${anchor.x}px`);
+    css.setProperty("--anchor-x", `${Math.min(Math.max(anchor.x, visLeft + 60), visRight - 60)}px`);
     css.setProperty("--bubble-left", `${left}px`);
     css.setProperty("--bubble-w", `${w}px`);
-    css.setProperty("--tail-x", `${anchor.x - left}px`);
+    css.setProperty("--tail-x", `${tailX}px`);
     css.setProperty("--bubble-max-h", `${Math.max(anchor.y - 30, 80)}px`);
   }
 
-  /** Queue a spoken line. */
-  say(line: Say): void {
+  /** Queue a spoken line. With `voicedMs` the reveal follows the audio of that length. */
+  say(line: Say, voicedMs?: number): void {
     const en = line.en.trim();
     if (!en) return;
     // She may have been dragged to another monitor since the last line.
     if (!this.showing && this.anchor) this.place(this.anchor);
-    this.queue.push(en);
+    this.queue.push({ text: en, voicedMs });
     if (!this.showing) this.next();
+    // The voice paces the lines: its next line follows the previous audio without a reading pause.
+    else if (voicedMs !== undefined && this.currentVoiced && this.queue.length === 1 &&
+      performance.now() >= this.revealEnd) this.next();
   }
 
   /**
@@ -86,7 +112,7 @@ export class Bubble {
    */
   offerDetails(fallback?: string): void {
     this.moreWanted = true;
-    if (fallback && !this.showing && this.queue.length === 0) this.queue.push(fallback);
+    if (fallback && !this.showing && this.queue.length === 0) this.queue.push({ text: fallback });
     if (!this.showing) this.next();
     else if (this.queue.length === 0) {
       // The answer finished while the last line is still appearing: let it finish first.
@@ -96,8 +122,23 @@ export class Bubble {
 
   status(status: BrainStatus): void {
     const busy = status.state === "thinking" || status.state === "tool";
-    if (busy) this.pillText.textContent = status.state === "tool" && status.label ? status.label : "Thinking";
-    this.pill.classList.toggle("show", busy);
+    this.brainLabel = busy ? (status.state === "tool" && status.label ? status.label : "Thinking") : null;
+    this.updatePill();
+  }
+
+  /** The voice for the next line is not ready yet: keep showing that she is busy. */
+  voiceLoading(on: boolean): void {
+    this.voiceBusy = on;
+    this.updatePill();
+  }
+
+  private brainLabel: string | null = null;
+  private voiceBusy = false;
+
+  private updatePill(): void {
+    const label = this.brainLabel ?? (this.voiceBusy ? "Thinking" : null);
+    if (label) this.pillText.textContent = label;
+    this.pill.classList.toggle("show", label !== null);
   }
 
   clear(): void {
@@ -139,8 +180,9 @@ export class Bubble {
     }
   }
 
-  private present(line: string): void {
+  private present({ text: line, voicedMs }: Line): void {
     const wasShowing = this.showing;
+    this.currentVoiced = voicedMs !== undefined;
     const from = wasShowing ? this.clip.offsetHeight : 0;
 
     // Build the words (invisible) so the final height is known before revealing them.
@@ -176,17 +218,22 @@ export class Bubble {
       this.onShowChange(true);
     }
 
-    // Reveal word by word at a speaking pace.
-    let t = wasShowing ? 60 : 160;
+    // Reveal word by word: at a speaking pace, or spread over the voice line while it plays.
+    const start = wasShowing ? 60 : 160;
+    const cost = (w: HTMLElement) => WORD_GAP_MS + w.textContent!.length * WORD_MS;
+    const natural = words.reduce((sum, w) => sum + cost(w), 0);
+    const pace = voicedMs !== undefined && natural > 0 ? (voicedMs * 0.85) / natural : 1;
+    let t = start;
     words.forEach((word) => {
       this.later(() => word.classList.add("on"), t);
-      t += WORD_GAP_MS + word.textContent!.length * WORD_MS;
+      t += cost(word) * pace;
     });
 
     this.revealEnd = performance.now() + t;
     const isLast = this.queue.length === 0;
     if (isLast && this.moreWanted) this.later(() => this.markMore(), t);
-    this.advanceIn(t + Math.min(HOLD_MAX_MS, Math.max(HOLD_MIN_MS, line.length * HOLD_PER_CHAR_MS)));
+    const readHold = Math.min(HOLD_MAX_MS, Math.max(HOLD_MIN_MS, line.length * HOLD_PER_CHAR_MS));
+    this.advanceIn(Math.max(t + readHold, (voicedMs ?? 0) + HOLD_MIN_MS));
     this.liftPill();
   }
 

@@ -1,7 +1,7 @@
 # Live2Companion — Progress Checklist
 
 **Status:** Phase 0 done · Phase 1 verified on macOS · Phase 3 (Claude brain + screen) working on
-macOS. Phase 2 (voice) is next, and needs GPT-SoVITS on the Legion. Items marked 🔍 still need a
+macOS and Windows. Phase 2 (voice) built and running on the Legion; latency tuning is next. Items marked 🔍 still need a
 hands-on check, and items marked 🪟 still need verifying on the Legion.
 **Last updated:** 2026-11-19
 
@@ -64,14 +64,17 @@ Gaming Mode / hibernation:
 - [ ] 🪟 Hibernated: app < 50 MB RAM, CPU < 1 %, no WebView2 processes left, nothing from the app in `nvidia-smi`
 
 ## Phase 2 — Voice & lip-sync (JP voice, EN subtitles)
-- [ ] Set up GPT-SoVITS v2 on the Legion (`is_half=True`) + Huohuo JP reference clip + its transcript
-- [ ] Rust `TtsService`: spawn and kill `api_v2.py`, health check, lazy start; registered with hibernation
-- [ ] TTS adapter interface (GPT-SoVITS first, silent fallback)
-- [ ] Sentence streaming: synthesize each `JP:` line → playback queue; first audio < 0.5 s after the first sentence
-- [ ] Audio-driven lip-sync (WebAudio analyser → `ParamMouthOpenY`)
-- [ ] EN subtitle bubble synced to each spoken segment
-- [ ] `@mood` / `@motion` tags drive expressions and motions
-- [ ] Mute + volume controls
+- [x] GPT-SoVITS on the Legion: official `v2pro-20250604-nvidia50` Windows package (RTX 50 / CUDA 12.8) in `D:\Kerja\Kyou\gpt-sovits`, own config `companion_infer.yaml` (v2Pro, cuda, half)
+- [x] Huohuo JP reference clip: first sentence of `VO_JA_Archive_Huohuo_15` (4.9 s), transcript from faster-whisper: 私が一息つくとき、静寂も休憩してる。
+- [x] Rust `TtsService` ([tts.rs](src-tauri/src/tts.rs)): spawns `api_v2.py`, health check, warmed when the widget appears and when a question is sent, Job object so it never outlives the app; registered with hibernation
+- [x] Silent fallback: no voice configured, muted, or any synthesis/playback error → subtitles at reading pace
+- [x] Sentence queue ([voice.ts](src/voice.ts)): each `JP:` line is synthesized as it arrives (overlapping playback of the previous one), played in order
+- [ ] First audio < 0.5 s after the first sentence. Measured on the RTX 5050: cold engine start 14–45 s (warmed in advance), first line ~6 s, then 1.8–2.6 s per sentence. Next: `streaming_mode` / shorter chunks
+- [x] Audio-driven lip-sync (`model.speak` → analyser → `ParamMouthOpenY`)
+- [x] EN subtitle revealed along with its audio; the next voiced line follows without a reading pause
+- [x] `@mood` tags drive expressions and motions (Phase 3 protocol)
+- [x] Mute + volume: right-click → Voice (saved in `tts.muted` / `tts.volume`; mute also frees the VRAM)
+- [ ] 🔍 Listen check: voice quality, lip-sync, subtitle timing
 - [ ] 🪟 Hibernate kills TTS → `nvidia-smi` shows 0 MB used by it
 
 ## Phase 3 — Claude brain & screen awareness

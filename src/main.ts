@@ -8,6 +8,7 @@ import { attachDragAndClick } from "./interaction/drag";
 import { attachWheelResize, resetSize, resizeBy } from "./interaction/resize";
 import { brain, type BrainStatus } from "./brain";
 import { Bubble } from "./bubble";
+import { Voice, tts } from "./voice";
 
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
 const errorBox = document.getElementById("error") as HTMLDivElement;
@@ -36,7 +37,27 @@ async function buildPropItems(stage: Stage, settings: WidgetSettings): Promise<C
   );
 }
 
-async function buildContextMenu(stage: Stage, settings: WidgetSettings): Promise<Menu> {
+async function buildVoiceMenu(voice: Voice): Promise<Submenu> {
+  if (!voice.settings.available) {
+    return Submenu.new({
+      text: "Voice",
+      items: [await MenuItem.new({ text: "Not set up (see README)", enabled: false })],
+    });
+  }
+  const mute: CheckMenuItem = await CheckMenuItem.new({
+    text: "Mute",
+    checked: voice.settings.muted,
+    action: () => void tts.set({ muted: !voice.settings.muted }).then((s) => mute.setChecked(s.muted)),
+  });
+  const volumes = await Promise.all(
+    [25, 50, 75, 100].map((pct) =>
+      MenuItem.new({ text: `Volume ${pct}%`, action: () => void tts.set({ volume: pct / 100, muted: false }) }),
+    ),
+  );
+  return Submenu.new({ text: "Voice", items: [mute, ...volumes] });
+}
+
+async function buildContextMenu(stage: Stage, settings: WidgetSettings, voice: Voice): Promise<Menu> {
   const moods = await Submenu.new({
     text: "Preview mood",
     items: await Promise.all(
@@ -49,6 +70,7 @@ async function buildContextMenu(stage: Stage, settings: WidgetSettings): Promise
       await MenuItem.new({ text: "Conversation", action: () => void brain.openDetail() }),
       await MenuItem.new({ text: "Gaming Mode / Hide", action: () => void ipc.setGamingMode(true) }),
       moods,
+      await buildVoiceMenu(voice),
       await Submenu.new({
         text: "Size (Ctrl+Scroll)",
         items: [
@@ -65,8 +87,8 @@ async function buildContextMenu(stage: Stage, settings: WidgetSettings): Promise
   });
 }
 
-/** Brain → widget: moods drive expressions/motions, spoken lines become subtitles. */
-async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<Bubble> {
+/** Brain → widget: moods drive expressions/motions, spoken lines are voiced + subtitled. */
+async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble: Bubble; voice: Voice }> {
   const bubble = new Bubble(
     document.getElementById("bubble") as HTMLElement,
     document.getElementById("pill") as HTMLElement,
@@ -75,21 +97,37 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<Bubble> 
   );
   bubble.place(stage.headTop);
   window.addEventListener("resize", () => bubble.place(stage.headTop));
+  // Dragged against a screen edge: keep the bubble on the visible part (once per frame).
+  let placing = false;
+  await getCurrentWindow().onMoved(() => {
+    if (placing) return;
+    placing = true;
+    requestAnimationFrame(() => {
+      placing = false;
+      bubble.place(stage.headTop);
+    });
+  });
   tester.extraHit = (x, y) => bubble.hits(x, y);
   let lastState: BrainStatus["state"] = "offline";
+  const voice = await Voice.create(stage.model, bubble);
 
-  await brain.on.say((line) => bubble.say(line));
+  await brain.on.say((line) => voice.speak(line));
   await brain.on.entry((entry) => {
     if (entry.role !== "assistant" || !entry.done) return;
     const spoke = entry.says.some((s) => s.en.trim());
-    if (entry.error) bubble.offerDetails(spoke ? undefined : "Oh no… something went wrong. Tap for details.");
-    else if (entry.detail.trim() || entry.denied.length) {
-      bubble.offerDetails(spoke ? undefined : "I wrote it all down for you!");
+    // After the voice has handed its last line to the bubble, so "Details ›" lands on it.
+    if (entry.error) {
+      voice.whenDone(() => bubble.offerDetails(spoke ? undefined : "Oh no… something went wrong. Tap for details."));
+    } else if (entry.detail.trim() || entry.denied.length) {
+      voice.whenDone(() => bubble.offerDetails(spoke ? undefined : "I wrote it all down for you!"));
     }
   });
-  await brain.on.mood(({ mood }) => {
-    if (isMood(mood)) stage.playMood(mood);
-  });
+  // Moods are queued with the lines, so each face change lands when its line is spoken, and
+  // holds until the next mood or until she stops talking.
+  voice.onMood = (mood) => {
+    if (isMood(mood)) stage.playMood(mood, 0);
+  };
+  await brain.on.mood(({ mood }) => voice.mood(mood));
   await brain.on.status((status) => {
     bubble.status(status);
     const wasBusy = lastState === "thinking" || lastState === "tool";
@@ -97,13 +135,16 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<Bubble> 
     if (status.state === "tool" && status.label === "Looking at your screen") stage.playMood("curious");
     lastState = status.state;
   });
-  await brain.on.reset(() => bubble.clear());
+  await brain.on.reset(() => {
+    voice.clear();
+    bubble.clear();
+  });
 
   // Restore state after hibernation (the window was recreated mid-conversation).
   const snapshot = await brain.snapshot();
   bubble.status(snapshot.status);
   lastState = snapshot.status.state;
-  return bubble;
+  return { bubble, voice };
 }
 
 async function boot(): Promise<void> {
@@ -150,14 +191,15 @@ async function boot(): Promise<void> {
 
   attachWheelResize(canvas);
 
-  const bubble = await wireBrain(stage, tester);
+  const { bubble, voice } = await wireBrain(stage, tester);
   bubble.onShowChange = (shown) => {
     talking = shown;
     stage.setLookAtViewer(shown);
+    if (!shown) stage.clearMood(); // done talking: relax the face
     if (!shown && cursor) stage.lookAt(cursor.x, cursor.y);
   };
 
-  const menu = await buildContextMenu(stage, settings);
+  const menu = await buildContextMenu(stage, settings, voice);
   window.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     void menu.popup();

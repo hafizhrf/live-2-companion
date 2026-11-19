@@ -20,6 +20,8 @@ serde_json = "1"
 base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 xcap = "0.9"
+# HTTP to the local GPT-SoVITS server (blocking, small).
+ureq = { version = "3", default-features = false }
 
 # Spotlight-like palette on macOS: a non-activating NSPanel can take keyboard focus even though
 # the app has no Dock icon (Accessory policy) and never becomes the active app.
@@ -30,6 +32,8 @@ tauri-nspanel = "2.1"
 windows = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_JobObjects",
   "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",

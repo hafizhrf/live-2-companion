@@ -159,6 +159,51 @@ impl Default for RenderCfg {
     }
 }
 
+/// Local voice: a GPT-SoVITS `api_v2.py` server the app starts on demand and kills on hibernate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TtsCfg {
+    pub enabled: bool,
+    /// GPT-SoVITS folder (contains `api_v2.py`). Empty = no voice (silent subtitles).
+    pub engine_dir: Option<String>,
+    /// Python to run it with; default `<engineDir>/runtime/python.exe` (the Windows package).
+    pub python: Option<String>,
+    pub port: u16,
+    /// Inference config, relative to `engineDir`.
+    pub engine_config: String,
+    /// Reference clip of her voice (3–10 s) and its exact transcript.
+    pub ref_audio: Option<String>,
+    pub ref_text: String,
+    pub ref_lang: String,
+    pub text_lang: String,
+    /// Extra `/tts` parameters, e.g. { "speed_factor": 1.0, "top_k": 15 }.
+    pub params: BTreeMap<String, serde_json::Value>,
+    /// How long the first start (model load) may take.
+    pub startup_timeout_secs: u64,
+    pub volume: f64,
+    pub muted: bool,
+}
+
+impl Default for TtsCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            engine_dir: None,
+            python: None,
+            port: 9880,
+            engine_config: "GPT_SoVITS/configs/tts_infer.yaml".into(),
+            ref_audio: None,
+            ref_text: String::new(),
+            ref_lang: "ja".into(),
+            text_lang: "ja".into(),
+            params: BTreeMap::new(),
+            startup_timeout_secs: 120,
+            volume: 0.8,
+            muted: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
@@ -167,6 +212,7 @@ pub struct Config {
     pub gaming: GamingCfg,
     pub render: RenderCfg,
     pub brain: BrainCfg,
+    pub tts: TtsCfg,
 }
 
 pub struct ConfigState {

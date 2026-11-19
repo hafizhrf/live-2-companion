@@ -15,7 +15,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let cfg = app.state::<ConfigState>().snapshot();
     let (width, height) = (cfg.window.width, cfg.window.height);
     let (x, y) = match (cfg.window.x, cfg.window.y) {
-        (Some(x), Some(y)) => (x, y),
+        (Some(x), Some(y)) if feet_visible(app, x, y, width, height) => (x, y),
         _ => default_position(app, width, height),
     };
 
@@ -41,13 +41,106 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
     #[cfg(windows)]
     {
-        builder = builder.additional_browser_args(&cfg.render.webview_args);
+        builder = builder.additional_browser_args(&browser_args(app));
     }
 
     let window = builder.build()?;
     // Click-through until the frontend's hit-test says the cursor is over the character.
     let _ = window.set_ignore_cursor_events(true);
     Ok(window)
+}
+
+/// WebView2 browser arguments. Every window must use exactly the same ones: WebView2 shares one
+/// browser process per user-data folder and refuses to create a webview with different options
+/// (HRESULT 0x8007139F).
+#[cfg(windows)]
+fn browser_args(app: &AppHandle) -> String {
+    let base = app.state::<ConfigState>().snapshot().render.webview_args;
+    // Her voice starts without a click on the page (hotkey questions): allow autoplay.
+    format!("{base} --autoplay-policy=no-user-gesture-required").trim().to_string()
+}
+
+/// Keep the widget right below the taskbar in the z-order. Both are topmost windows, so whichever
+/// was clicked last would win and clicking or dragging her would cover the taskbar.
+///
+/// On Windows the window is subclassed: every z-order change (click/activation, drag, topmost
+/// refresh) is rewritten *before* it happens to "insert right below the taskbar", so she never
+/// shows above it, not even for a frame. Must run on the thread that owns the window (main).
+pub fn stay_below_taskbar(window: &tauri::Window) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::SetWindowSubclass;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+        };
+        let Ok(hwnd) = window.hwnd() else { return };
+        let hwnd = HWND(hwnd.0);
+        unsafe {
+            // Same id again just updates the existing subclass, so repeated calls are harmless.
+            let _ = SetWindowSubclass(hwnd, Some(taskbar::below_taskbar_proc), taskbar::SUBCLASS_ID, 0);
+            if let Some(tb) = taskbar::find() {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(tb),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+#[cfg(windows)]
+mod taskbar {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SWP_NOZORDER, WINDOWPOS, WM_WINDOWPOSCHANGING};
+
+    pub const SUBCLASS_ID: usize = 0x4C32_4354; // "L2CT"
+
+    pub fn find() -> Option<HWND> {
+        unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok() }
+    }
+
+    pub unsafe extern "system" fn below_taskbar_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        if msg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
+            let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+            if (pos.flags & SWP_NOZORDER).0 == 0 {
+                if let Some(tb) = find() {
+                    if tb != hwnd {
+                        pos.hwndInsertAfter = tb; // still in the topmost band, just under the taskbar
+                    }
+                }
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+}
+
+/// Whether her feet (the window's bottom-center, a bit up) are inside some monitor's work area,
+/// i.e. a saved position will not put her behind the taskbar or off-screen.
+fn feet_visible(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> bool {
+    let (fx, fy) = (x + width / 2.0, y + height - 40.0);
+    app.available_monitors().unwrap_or_default().iter().any(|m| {
+        let (s, a) = (m.scale_factor(), m.work_area());
+        let (ax, ay) = (a.position.x as f64 / s, a.position.y as f64 / s);
+        let (aw, ah) = (a.size.width as f64 / s, a.size.height as f64 / s);
+        fx >= ax && fx <= ax + aw && fy >= ay && fy <= ay + ah
+    })
 }
 
 /// Bottom-right corner of the primary monitor's work area (logical px).
@@ -103,16 +196,29 @@ pub fn resize_widget(app: &AppHandle, height: Option<f64>) -> tauri::Result<f64>
     let scale = window.scale_factor()?;
     let pos = window.outer_position()?.to_logical::<f64>(scale);
     let size = window.inner_size()?.to_logical::<f64>(scale);
-    let max_height = window
-        .current_monitor()?
-        .map(|m| m.work_area().size.height as f64 / m.scale_factor())
-        .unwrap_or(2000.0)
-        .max(MIN_HEIGHT);
+    // Work area (screen minus taskbar) of her monitor, in logical px.
+    let area = window.current_monitor()?.map(|m| {
+        let (s, a) = (m.scale_factor(), m.work_area());
+        (
+            a.position.x as f64 / s,
+            a.position.y as f64 / s,
+            a.size.width as f64 / s,
+            a.size.height as f64 / s,
+        )
+    });
+    let max_height = area.map_or(2000.0, |(_, _, _, h)| h).max(MIN_HEIGHT);
     let height = height.unwrap_or(BASE_HEIGHT).clamp(MIN_HEIGHT, max_height).round();
     let width = (height * BASE_WIDTH / BASE_HEIGHT).round();
 
-    let x = pos.x + (size.width - width) / 2.0;
-    let y = pos.y + size.height - height;
+    // Feet stay where they are (bottom-center)...
+    let mut x = pos.x + (size.width - width) / 2.0;
+    let mut y = pos.y + size.height - height;
+    // ...but never sink behind the taskbar / off the bottom (shrinking her near the bottom would
+    // otherwise hide her completely), and at least half of her stays on screen sideways.
+    if let Some((ax, ay, aw, ah)) = area {
+        y = y.min(ay + ah - height).max(ay);
+        x = x.clamp(ax - width / 2.0, ax + aw - width / 2.0);
+    }
     window.set_size(tauri::LogicalSize::new(width, height))?;
     window.set_position(tauri::LogicalPosition::new(x, y))?;
     app.state::<ConfigState>().update(|c| {
@@ -249,8 +355,7 @@ pub fn open_palette(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .focused(true);
     #[cfg(windows)]
     {
-        let args = app.state::<ConfigState>().snapshot().render.webview_args;
-        builder = builder.additional_browser_args(&args);
+        builder = builder.additional_browser_args(&browser_args(app));
     }
     let palette = builder.build()?;
     #[cfg(target_os = "macos")]
@@ -316,8 +421,7 @@ pub fn open_detail(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .focused(true);
     #[cfg(windows)]
     {
-        let args = app.state::<ConfigState>().snapshot().render.webview_args;
-        builder = builder.additional_browser_args(&args);
+        builder = builder.additional_browser_args(&browser_args(app));
     }
     let detail = builder.build()?;
     let _ = detail.set_focus();

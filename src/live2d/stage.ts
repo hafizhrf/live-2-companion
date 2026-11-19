@@ -172,6 +172,10 @@ export class Stage {
   }
 
   /** Apply a mood: optional expression (held for `holdMs`) + optional one-shot motion. */
+  /**
+   * Apply a mood: expression overlay + face + optional one-shot motion. The face/expression are
+   * held for `holdMs`, or until the next mood / `clearMood()` when `holdMs` is 0.
+   */
   playMood(mood: Mood, holdMs = 6000): void {
     const spec: MoodSpec = MOODS[mood];
     const expressions = this.model.internalModel.motionManager.expressionManager;
@@ -179,12 +183,20 @@ export class Stage {
 
     if (spec.expression) void this.model.expression(spec.expression);
     else expressions?.resetExpression();
+    this.rig.setFace(spec.face ?? null);
 
     if (spec.motion) void this.model.motion(spec.motion, 0, MotionPriority.FORCE);
 
-    if (spec.expression && holdMs > 0) {
-      this.moodTimer = window.setTimeout(() => expressions?.resetExpression(), holdMs);
+    if (holdMs > 0 && (spec.expression || spec.face)) {
+      this.moodTimer = window.setTimeout(() => this.clearMood(), holdMs);
     }
+  }
+
+  /** Relax back to a neutral face. */
+  clearMood(): void {
+    window.clearTimeout(this.moodTimer);
+    this.model.internalModel.motionManager.expressionManager?.resetExpression();
+    this.rig.setFace(null);
   }
 
   /** React to a tap at window CSS px: above the eyes = head pat, below = body poke. */

@@ -7,6 +7,7 @@ mod mcp;
 mod protocol;
 mod screen;
 mod tray;
+mod tts;
 mod window;
 
 use brain::Brain;
@@ -17,6 +18,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tts::Tts;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindow, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -59,7 +61,11 @@ fn set_prop(config: tauri::State<'_, ConfigState>, name: String, shown: bool) {
 #[tauri::command]
 fn widget_ready(window: WebviewWindow, geometry: tauri::State<'_, Geometry>) -> Result<(), String> {
     window.show().map_err(|e| e.to_string())?;
+    window::stay_below_taskbar(&window.as_ref().window());
     geometry.track(&window); // starts the cursor poller
+    // Load the voice now (~45 s cold start) so her first answer is not silent for that long.
+    let app = window.app_handle().clone();
+    std::thread::spawn(move || app.state::<Tts>().warm(&app));
     Ok(())
 }
 
@@ -95,7 +101,57 @@ async fn brain_snapshot(app: AppHandle) -> brain::Snapshot {
 
 #[tauri::command]
 async fn brain_send(app: AppHandle, text: String) -> Result<(), String> {
+    app.state::<Tts>().warm(&app); // load the voice while Claude thinks
     app.state::<Brain>().send(&app, text)
+}
+
+// ---------------------------------------------------------------- voice
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TtsSettings {
+    /// A voice is configured (otherwise: silent subtitles).
+    available: bool,
+    volume: f64,
+    muted: bool,
+}
+
+fn tts_settings_of(cfg: &Config) -> TtsSettings {
+    TtsSettings { available: Tts::configured(&cfg.tts), volume: cfg.tts.volume, muted: cfg.tts.muted }
+}
+
+#[tauri::command]
+fn tts_settings(config: tauri::State<'_, ConfigState>) -> TtsSettings {
+    tts_settings_of(&config.snapshot())
+}
+
+/// Synthesize one Japanese line; returns WAV bytes.
+#[tauri::command]
+async fn tts_speak(app: AppHandle, text: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Tts>().synthesize(&app, &text))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn tts_set(app: AppHandle, volume: Option<f64>, muted: Option<bool>) -> TtsSettings {
+    let config = app.state::<ConfigState>();
+    config.update(|c| {
+        if let Some(v) = volume {
+            c.tts.volume = v.clamp(0.0, 1.0);
+        }
+        if let Some(m) = muted {
+            c.tts.muted = m;
+        }
+    });
+    config.flush();
+    if muted == Some(true) {
+        app.state::<Tts>().stop(); // muted: give the VRAM back
+    }
+    let settings = tts_settings_of(&config.snapshot());
+    let _ = app.emit("tts:settings", &settings);
+    settings
 }
 
 #[tauri::command]
@@ -151,6 +207,7 @@ async fn close_detail(app: AppHandle) {
 /// Save state and exit (tray "Quit", context menu "Quit").
 pub fn quit(app: &AppHandle) {
     app.state::<Brain>().stop(app);
+    app.state::<Tts>().stop();
     if let Some(w) = app.get_webview_window(window::MAIN) {
         window::remember_position(app, &w);
     }
@@ -259,11 +316,12 @@ pub fn run() {
             app.manage(ConfigState::load(&handle));
             app.manage(Geometry::default());
             app.manage(Brain::new());
+            app.manage(Tts::new());
             let hibernation = Hibernation::new();
-            // Suspended in reverse order: Claude first, then the windows.
+            // Suspended in reverse order: voice, then Claude, then the windows.
             hibernation.register(Arc::new(window::WindowService));
             hibernation.register(Arc::new(brain::BrainService));
-            // Phase 2: the TTS service registers here.
+            hibernation.register(Arc::new(tts::TtsService));
             app.manage(hibernation);
 
             tray::create(&handle)?;
@@ -309,6 +367,9 @@ pub fn run() {
             quit_app,
             brain_snapshot,
             brain_send,
+            tts_settings,
+            tts_speak,
+            tts_set,
             brain_attach_screen,
             brain_clear_attachment,
             brain_set_mode,

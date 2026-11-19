@@ -266,6 +266,26 @@ JP: やあ！
     }
 
     #[test]
+    fn mood_can_change_between_lines() {
+        let out = run(&["@mood scared
+EN: A ghost!
+JP: お化け！
+@mood happy
+EN: Oh, it's you.
+JP: あ、あなたか。
+"]);
+        assert_eq!(
+            out,
+            vec![
+                Piece::Mood { mood: "scared".into() },
+                say("A ghost!", Some("お化け！")),
+                Piece::Mood { mood: "happy".into() },
+                say("Oh, it's you.", Some("あ、あなたか。")),
+            ]
+        );
+    }
+
+    #[test]
     fn jp_without_en() {
         assert_eq!(run(&["JP: こんにちは\n"]), vec![say("", Some("こんにちは"))]);
     }

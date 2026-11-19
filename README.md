@@ -36,6 +36,7 @@ pnpm tauri build                    # installer (.msi/.exe on Windows, .app/.dmg
 | Ask Huohuo | `Cmd+Shift+Space` (macOS) / `Ctrl+Shift+Space` (Windows), or click her. A light palette appears at the top center; `Enter` sends, `Esc` closes. |
 | Show her your screen | `Cmd/Ctrl+Shift+L` (attaches a screenshot to your next question) or the palette's "Screen" chip. You can also just ask "what's on my screen?" and she will look herself. |
 | Answers | Spoken lines appear in her speech bubble. If there is more (code, steps, errors), the bubble shows "Details ›"; click it to open the conversation window. |
+| Voice | She speaks each line in Japanese (GPT-SoVITS, local GPU) with lip-sync while the English subtitle appears. Right-click → Voice: mute / volume. Not set up = silent subtitles. |
 | Fast / Deep | Palette toggle. Fast = Haiku (quick chat), Deep = Opus (code, hard questions). |
 | Laptop access | Conversation window. Safe (default): read files, web, basic system info. Same as my Claude Code settings. Full: run anything (asks for confirmation). |
 | Move | Drag the character |
@@ -60,7 +61,11 @@ The config file is created on first run:
                "props": { "pillow": false } },
   "brain":   { "mode": "fast", "fastModel": "haiku", "fastEffort": "low", "deepModel": "opus",
                "permissions": "safe", "addDirs": [], "claudePath": null, "sessionId": "…",
-               "idleTimeoutMins": 15 }
+               "idleTimeoutMins": 15 },
+  "tts":     { "enabled": true, "engineDir": "D:\Kerja\Kyou\gpt-sovits", "python": null, "port": 9880,
+               "engineConfig": "GPT_SoVITS/configs/tts_infer.yaml",
+               "refAudio": "D:\Kerja\Kyou\gpt-sovits\huohuo_ref.wav", "refText": "…", "refLang": "ja",
+               "textLang": "ja", "params": {}, "startupTimeoutSecs": 120, "volume": 0.8, "muted": false }
 }
 ```
 `hotkeys` also has `chat` (`CmdOrCtrl+Shift+Space`) and `look` (`CmdOrCtrl+Shift+L`). To change
@@ -71,6 +76,21 @@ spirit. To make her bigger, raise `window.height` and/or `modelScale` (a value a
 spirit again).
 Edit the file only while the app is closed (Tray → Quit). The app keeps the config in memory and
 writes it back, for example when you move the widget, so edits made while it runs are overwritten.
+
+## Voice (GPT-SoVITS)
+She talks with a local [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) `api_v2.py` server that
+the app starts when you ask something (the model loads while Claude thinks) and kills on Gaming Mode
+or Quit, which frees all of its VRAM (~2 GB). Without it she shows silent subtitles.
+1. Download the Windows package from
+   [lj1995/GPT-SoVITS-windows-package](https://huggingface.co/lj1995/GPT-SoVITS-windows-package)
+   (RTX 50 series: the `-nvidia50` build) and extract it, e.g. to `D:\Kerja\Kyou\gpt-sovits`.
+2. A reference clip of her voice: 3–10 s of clean Japanese speech, saved as WAV, plus its exact
+   transcript.
+3. With the app closed, set `tts.engineDir`, `tts.refAudio` and `tts.refText` in `config.json`.
+
+The server log is written to `tts.log` in the app cache dir
+(`%LOCALAPPDATA%\dev.live2companion.app	ts.log`). Extra `/tts` parameters such as
+`speed_factor` or `top_k` go in `tts.params`.
 
 ## Windows: keeping Live2D on the Intel iGPU
 1. The default `webviewArgs` already pass `--force_low_power_gpu`, and the WebGL context requests
@@ -89,6 +109,7 @@ src/                frontend
   main.ts             widget boot: stage, click-through, brain events → moods + bubble
   bubble.ts           speech bubble + status pill (animations, "Details ›")
   brain.ts            typed IPC/events for the Claude brain
+  voice.ts            TTS queue: synthesize JP lines, play in order with lip-sync, pace the bubble
   palette/            ask palette (Cmd+P-like)
   detail/             conversation window (markdown)
   live2d/stage.ts     model load / fit / moods / eye tracking
@@ -98,6 +119,7 @@ src/                frontend
   interaction/drag.ts click vs. drag
 src-tauri/src/      Rust core
   brain.rs            `claude` CLI process, stream-json events, transcript, permission profiles
+  tts.rs              GPT-SoVITS server process (lazy start, Job object, killed on hibernate)
   protocol.rs         streaming parser for @mood / EN: / JP: / @detail
   screen.rs           screen capture + active window (xcap)
   mcp.rs              `--mcp` stdio server: capture_screen / active_window_info for Claude

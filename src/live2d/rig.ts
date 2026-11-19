@@ -198,7 +198,43 @@ export class Rig {
 
     const { values } = this.raw.parameters;
     this.applyAttention(values, dt);
+    this.applyFace(values, dt);
     for (const [i, value] of this.forced) values[i] = value;
+  }
+
+  // ---------------------------------------------------------------- face (mood expressions)
+
+  /** Per parameter: blend weight toward a target value, both eased every frame. */
+  private readonly face = new Map<number, { value: number; goal: number; w: number; wGoal: number; mul: boolean }>();
+
+  /**
+   * Hold a facial expression made of parameter targets (brows, eye smile, mouth form, blush…),
+   * layered over motions. `Eye*Open` values are multipliers so blinking keeps working.
+   * `null` relaxes back to whatever the motions do.
+   */
+  setFace(face: Record<string, number> | null): void {
+    for (const entry of this.face.values()) entry.wGoal = 0;
+    for (const [id, goal] of Object.entries(face ?? {})) {
+      const i = this.paramIndex.get(id);
+      if (i === undefined) continue;
+      const mul = /^ParamEye[LR]Open$/.test(id);
+      const entry = this.face.get(i);
+      if (entry) Object.assign(entry, { goal, wGoal: 1 });
+      else this.face.set(i, { value: goal, goal, w: 0, wGoal: 1, mul });
+    }
+  }
+
+  private applyFace(values: Float32Array, dt: number): void {
+    const k = 1 - Math.exp(-dt / FACE_TAU_S);
+    for (const [i, e] of this.face) {
+      e.w += (e.wGoal - e.w) * k;
+      e.value += (e.goal - e.value) * k;
+      if (e.wGoal === 0 && e.w < 0.002) {
+        this.face.delete(i);
+        continue;
+      }
+      values[i] = e.mul ? values[i] * (1 + (e.value - 1) * e.w) : values[i] + (e.value - values[i]) * e.w;
+    }
   }
 
   // ---------------------------------------------------------------- attention (look at the user)
@@ -227,6 +263,8 @@ export class Rig {
   }
 }
 
+/** Seconds for a facial expression to blend ~63% of the way in / out. */
+const FACE_TAU_S = 0.15;
 /** Seconds for the gaze to settle ~63% of the way onto / off the user. */
 const ATTENTION_TAU_S = 0.18;
 /** Parameter → fraction of its motion that remains while fully attentive. */

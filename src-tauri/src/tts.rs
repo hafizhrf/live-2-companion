@@ -1,0 +1,336 @@
+//! Local voice: a GPT-SoVITS `api_v2.py` server, managed as a child process.
+//!
+//! - Lazy: started when the user asks something (`warm`), so the model loads while Claude thinks,
+//!   or on the first synthesis. Killed on hibernate (frees all its VRAM) and on quit.
+//! - On Windows the child is put in a kill-on-close Job object, so it never outlives the app
+//!   (crash, Ctrl+C in dev) and keeps holding GPU memory.
+//! - `synthesize` returns WAV bytes for one sentence; the widget plays them with lip-sync.
+
+use crate::config::{ConfigState, TtsCfg};
+use crate::hibernate::Service;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Phase {
+    Off,
+    Starting,
+    Ready,
+    Failed(String),
+}
+
+struct State {
+    child: Option<Child>,
+    phase: Phase,
+}
+
+pub struct Tts {
+    state: Mutex<State>,
+    changed: Condvar,
+    /// Bumped on every start/stop so stale watcher threads give up.
+    generation: AtomicU64,
+}
+
+impl Tts {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(State { child: None, phase: Phase::Off }),
+            changed: Condvar::new(),
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether a voice is configured at all (otherwise the widget shows silent subtitles).
+    pub fn configured(cfg: &TtsCfg) -> bool {
+        cfg.enabled && cfg.engine_dir.is_some() && cfg.ref_audio.is_some()
+    }
+
+    /// Start the server in the background if it is not running (no-op when not configured).
+    pub fn warm(&self, app: &AppHandle) {
+        let cfg = app.state::<ConfigState>().snapshot().tts;
+        if !Self::configured(&cfg) || cfg.muted {
+            return;
+        }
+        let mut st = self.state.lock().unwrap();
+        self.reap_locked(&mut st);
+        if matches!(st.phase, Phase::Off | Phase::Failed(_)) {
+            self.start_locked(app, &cfg, &mut st);
+        }
+    }
+
+    /// Synthesize one sentence; blocks until the server is up (first time: model load).
+    pub fn synthesize(&self, app: &AppHandle, text: &str) -> Result<Vec<u8>, String> {
+        let cfg = app.state::<ConfigState>().snapshot().tts;
+        if !Self::configured(&cfg) {
+            return Err("Voice is not set up.".into());
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            self.reap_locked(&mut st);
+            if matches!(st.phase, Phase::Off | Phase::Failed(_)) {
+                self.start_locked(app, &cfg, &mut st);
+            }
+            let deadline = Instant::now() + Duration::from_secs(cfg.startup_timeout_secs);
+            while st.phase == Phase::Starting {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err("The voice engine is still starting.".into());
+                }
+                st = self.changed.wait_timeout(st, left).unwrap().0;
+            }
+            if let Phase::Failed(e) = &st.phase {
+                return Err(e.clone());
+            }
+            if st.phase != Phase::Ready {
+                return Err("The voice engine is stopped.".into());
+            }
+        }
+
+        let result = request(&cfg, text);
+        if let Err(e) = &result {
+            if e.starts_with("connect:") {
+                // The server went away (crash / killed): start fresh next time.
+                let mut st = self.state.lock().unwrap();
+                self.kill_locked(&mut st);
+            }
+        }
+        result
+    }
+
+    /// Kill the server (hibernate, quit, voice turned off).
+    pub fn stop(&self) {
+        let mut st = self.state.lock().unwrap();
+        self.kill_locked(&mut st);
+    }
+
+    fn kill_locked(&self, st: &mut State) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(mut child) = st.child.take() {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        st.phase = Phase::Off;
+        self.changed.notify_all();
+    }
+
+    /// Notice a server that exited on its own.
+    fn reap_locked(&self, st: &mut State) {
+        let exited = st.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
+        if exited {
+            st.child = None;
+            if st.phase == Phase::Ready {
+                st.phase = Phase::Off;
+            }
+        }
+    }
+
+    fn start_locked(&self, app: &AppHandle, cfg: &TtsCfg, st: &mut State) {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if healthy(cfg.port) {
+            // Someone (a previous run, or the user by hand) already serves on this port.
+            st.phase = Phase::Ready;
+            self.changed.notify_all();
+            return;
+        }
+        match spawn(app, cfg) {
+            Ok(child) => {
+                st.child = Some(child);
+                st.phase = Phase::Starting;
+            }
+            Err(e) => {
+                eprintln!("[tts] {e}");
+                st.phase = Phase::Failed(e);
+                self.changed.notify_all();
+                return;
+            }
+        }
+        let app = app.clone();
+        let (port, timeout) = (cfg.port, Duration::from_secs(cfg.startup_timeout_secs));
+        std::thread::spawn(move || {
+            let tts = app.state::<Tts>();
+            let started = Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                if tts.generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let up = healthy(port);
+                let mut st = tts.state.lock().unwrap();
+                if tts.generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let exited = st.child.as_mut().is_none_or(|c| matches!(c.try_wait(), Ok(Some(_))));
+                let next = if up {
+                    Some(Phase::Ready)
+                } else if exited {
+                    Some(Phase::Failed(format!("The voice engine exited. See {}", log_path(&app).display())))
+                } else if started.elapsed() > timeout {
+                    Some(Phase::Failed("The voice engine took too long to start.".into()))
+                } else {
+                    None
+                };
+                if let Some(phase) = next {
+                    eprintln!("[tts] {phase:?} after {:.1}s", started.elapsed().as_secs_f32());
+                    if phase != Phase::Ready {
+                        if let Some(mut c) = st.child.take() {
+                            let _ = c.kill();
+                        }
+                    }
+                    st.phase = phase;
+                    tts.changed.notify_all();
+                    return;
+                }
+            }
+        });
+    }
+}
+
+fn log_path(app: &AppHandle) -> PathBuf {
+    app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir()).join("tts.log")
+}
+
+fn spawn(app: &AppHandle, cfg: &TtsCfg) -> Result<Child, String> {
+    let dir = PathBuf::from(cfg.engine_dir.as_deref().unwrap_or_default());
+    if !dir.join("api_v2.py").is_file() {
+        return Err(format!("api_v2.py not found in {}", dir.display()));
+    }
+    let python = match &cfg.python {
+        Some(p) => PathBuf::from(p),
+        None if cfg!(windows) => dir.join("runtime").join("python.exe"),
+        None => PathBuf::from("python3"),
+    };
+    let log = log_path(app);
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let out = std::fs::File::create(&log).map_err(|e| format!("Could not write {}: {e}", log.display()))?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new(&python);
+    cmd.current_dir(&dir)
+        .args(["api_v2.py", "-a", "127.0.0.1", "-p", &cfg.port.to_string(), "-c", &cfg.engine_config])
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", python.display()))?;
+    #[cfg(windows)]
+    job::adopt(&child);
+    eprintln!("[tts] starting GPT-SoVITS (pid {}), log: {}", child.id(), log.display());
+    Ok(child)
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
+}
+
+fn healthy(port: u16) -> bool {
+    agent(Duration::from_millis(800))
+        .get(&format!("http://127.0.0.1:{port}/docs"))
+        .call()
+        .is_ok_and(|r| r.status().is_success())
+}
+
+fn request(cfg: &TtsCfg, text: &str) -> Result<Vec<u8>, String> {
+    let mut req = agent(Duration::from_secs(60))
+        .get(&format!("http://127.0.0.1:{}/tts", cfg.port))
+        .query("text", text)
+        .query("text_lang", &cfg.text_lang)
+        .query("ref_audio_path", cfg.ref_audio.as_deref().unwrap_or_default())
+        .query("prompt_text", &cfg.ref_text)
+        .query("prompt_lang", &cfg.ref_lang)
+        .query("media_type", "wav")
+        .query("streaming_mode", "false");
+    for (key, value) in &cfg.params {
+        let value = match value {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        req = req.query(key, &value);
+    }
+    let resp = req.call().map_err(|e| format!("connect: {e}"))?;
+    let status = resp.status();
+    let body = resp
+        .into_body()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| format!("connect: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("Voice engine error {status}: {}", String::from_utf8_lossy(&body)));
+    }
+    Ok(body)
+}
+
+#[cfg(windows)]
+mod job {
+    //! A kill-on-close Job object: children in it die when the app's last handle closes.
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    static JOB: OnceLock<Option<usize>> = OnceLock::new();
+
+    fn job() -> Option<HANDLE> {
+        let raw = JOB.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .ok()?;
+            Some(job.0 as usize)
+        });
+        raw.map(|h| HANDLE(h as *mut core::ffi::c_void))
+    }
+
+    pub fn adopt(child: &std::process::Child) {
+        if let Some(job) = job() {
+            let process = HANDLE(child.as_raw_handle());
+            if let Err(e) = unsafe { AssignProcessToJobObject(job, process) } {
+                eprintln!("[tts] could not tie the voice engine to the app's lifetime: {e}");
+            }
+        }
+    }
+}
+
+/// Hibernation: kill the server so it frees all VRAM; it starts again on demand.
+pub struct TtsService;
+
+impl Service for TtsService {
+    fn name(&self) -> &'static str {
+        "tts"
+    }
+
+    fn suspend(&self, app: &AppHandle) -> Result<(), String> {
+        app.state::<Tts>().stop();
+        Ok(())
+    }
+
+    fn resume(&self, _app: &AppHandle) -> Result<(), String> {
+        Ok(())
+    }
+}
