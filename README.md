@@ -12,7 +12,7 @@ A floating Live2D desktop companion (Huohuo) that will be powered by your locall
 | Node.js ≥ 20 + pnpm | ✓ | ✓ |
 | Rust (stable) | ✓ | ✓ + **MSVC Build Tools** ("Desktop development with C++") |
 | WebView | built in (WKWebView) | WebView2 Runtime (preinstalled on Windows 11) |
-| `claude` CLI, logged in | needed from Phase 3 | needed from Phase 3 |
+| `claude` CLI, logged in | required (run `claude` once and log in) | required |
 | Model zip | `~/Downloads/huohuo2.zip` | `%USERPROFILE%\Downloads\huohuo2.zip` |
 
 ## Setup
@@ -33,9 +33,13 @@ pnpm tauri build                    # installer (.msi/.exe on Windows, .app/.dmg
 ## Controls
 | Action | How |
 |---|---|
+| Ask Huohuo | `Cmd+Shift+Space` (macOS) / `Ctrl+Shift+Space` (Windows), or click her. A light palette appears at the top center; `Enter` sends, `Esc` closes. |
+| Show her your screen | `Cmd/Ctrl+Shift+L` (attaches a screenshot to your next question) or the palette's "Screen" chip. You can also just ask "what's on my screen?" and she will look herself. |
+| Answers | Spoken lines appear in her speech bubble. If there is more (code, steps, errors), the bubble shows "Details ›"; click it to open the conversation window. |
+| Fast / Deep | Palette toggle. Fast = Haiku (quick chat), Deep = Opus (code, hard questions). |
+| Laptop access | Conversation window. Safe (default): read files, web, basic system info. Same as my Claude Code settings. Full: run anything (asks for confirmation). |
 | Move | Drag the character |
-| React | Click her: head pat vs. body poke |
-| Menu | Right-click the character (Gaming Mode, Preview mood, Show pillow, Reset position, Quit) |
+| Menu | Right-click the character (Ask, Conversation, Gaming Mode, Preview mood, Show pillow, Reset position, Quit) |
 | Gaming Mode / Hide | `Ctrl+Shift+M` (Windows) / `Cmd+Shift+M` (macOS), the tray menu, or Alt+F4 on the widget |
 | Auto Gaming Mode | Windows: any fullscreen game (or one listed in `gameExes`) hibernates her. She comes back about 6 s after the game is gone. Toggle in the tray. |
 | Quit | Tray → Quit |
@@ -53,9 +57,15 @@ The config file is created on first run:
                "triggerTicks": 2, "restoreTicks": 3, "gameExes": ["valorant.exe"] },
   "render":  { "maxFps": 30, "model": "models/huohuo/huohuo.model3.json", "modelScale": 1.0,
                "webviewArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force_low_power_gpu",
-               "props": { "pillow": false } }
+               "props": { "pillow": false } },
+  "brain":   { "mode": "fast", "fastModel": "haiku", "fastEffort": "low", "deepModel": "opus",
+               "permissions": "safe", "addDirs": [], "claudePath": null, "sessionId": "…",
+               "idleTimeoutMins": 15 }
 }
 ```
+`hotkeys` also has `chat` (`CmdOrCtrl+Shift+Space`) and `look` (`CmdOrCtrl+Shift+L`). To change
+Huohuo's personality, put a `persona.md` next to `config.json`; it replaces the built-in
+[persona](src-tauri/resources/persona.md). Keep the output-format section intact.
 The model is fitted to the art of *all* its motions, so she leaves headroom for the `thinking`
 spirit. To make her bigger, raise `window.height` and/or `modelScale` (a value above 1 crops that
 spirit again).
@@ -74,15 +84,25 @@ writes it back, for example when you move the widget, so edits made while it run
 ## Project layout
 ```
 scripts/            prepare-model, fetch-cubism-core, make-icons
-src/                widget frontend (PixiJS + Live2D)
+index.html          widget page · palette.html ask palette · detail.html conversation window
+src/                frontend
+  main.ts             widget boot: stage, click-through, brain events → moods + bubble
+  bubble.ts           speech bubble + status pill (animations, "Details ›")
+  brain.ts            typed IPC/events for the Claude brain
+  palette/            ask palette (Cmd+P-like)
+  detail/             conversation window (markdown)
   live2d/stage.ts     model load / fit / moods / eye tracking
   live2d/hittest.ts   1-px alpha hit test → click-through
   live2d/moods.ts     mood → expression/motion map (shared with the AI protocol) + props (pillow)
   live2d/rig.ts       runtime fixes: leftover-param reset, idle blink, prop pinning, art bounds
   interaction/drag.ts click vs. drag
 src-tauri/src/      Rust core
+  brain.rs            `claude` CLI process, stream-json events, transcript, permission profiles
+  protocol.rs         streaming parser for @mood / EN: / JP: / @detail
+  screen.rs           screen capture + active window (xcap)
+  mcp.rs              `--mcp` stdio server: capture_screen / active_window_info for Claude
   hibernate.rs        Service registry + Gaming Mode state machine
-  window.rs           widget window create/destroy (WindowService)
+  window.rs           widget window (WindowService), ask palette (NSPanel on macOS), conversation window
   clickthrough.rs     global cursor poller
   gamedetect.rs       fullscreen/game detection (Windows) + config flush
   tray.rs, config.rs, lib.rs

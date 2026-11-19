@@ -37,6 +37,17 @@ full GPU.
 - Textures are downscaled at import (8192² → 2048²). This cuts GPU memory from about 1 GiB to 64 MB.
 
 ### F2. Claude brain & screen awareness
+- **Interaction:** kept deliberately simple.
+  - **Ask palette:** a light input bar at the top center of the screen, like VS Code's Cmd+P or
+    Spotlight. Open it with `Cmd/Ctrl+Shift+Space` or by clicking Huohuo. `Enter` sends the question
+    and closes the palette; `Esc` or clicking elsewhere also closes it. On macOS it is a
+    non-activating NSPanel, so it takes keyboard focus without activating the app.
+  - **Answers arrive in Huohuo's speech bubble.** The bubble sits above her head with a tail
+    pointing at her. It pops in with a spring, reveals words one by one, and glides between lines.
+    A status pill above her head shows "Thinking" or the current tool.
+  - **Conversation window (light):** opened only on demand, from "Details ›" on the bubble, from
+    the palette, or from the right-click menu. It shows the full history, tool activity and
+    markdown details, plus the laptop-access setting.
 - **Brain:** the user's locally installed, already logged-in `claude` CLI. It runs as a persistent
   child process (`claude -p --input-format stream-json --output-format stream-json
   --include-partial-messages`). There is no per-turn startup cost, and tokens stream in.
@@ -52,7 +63,8 @@ full GPU.
   2. A built-in MCP bridge (the app binary started in `--mcp` mode) exposes `capture_screen` and
      `active_window_info`. Claude can then look on its own when asked something like "what's on my
      screen?".
-  - Screenshots exist only as temp files and are deleted once sent.
+  - The app keeps screenshots in memory only and never writes them to disk. The Claude CLI may
+    keep them in its own local session transcript, like any Claude Code conversation.
   - Passive interval watching is optional and **off by default**, because it uses subscription quota.
 - **Laptop access is limited by the CLI's permissions.** The process runs with the user's home
   directory as its working directory, plus any configured `--add-dir` paths. It always runs with
@@ -71,7 +83,7 @@ full GPU.
   playback. Target: audio starts < 0.5 s after the first sentence arrives.
 - **Lip-sync:** a WebAudio analyser drives `ParamMouthOpenY`. The matching `EN:` line is shown in
   the subtitle bubble.
-- Only 1–3 short sentences are spoken. Code and long answers go to the chat panel.
+- Only 1–3 short sentences are spoken. Code and long answers go to the conversation window.
 - Includes a silent fallback adapter, plus mute and volume controls.
 
 ### F4. Gaming Mode (zero-footprint hibernation)
@@ -118,7 +130,7 @@ JP: あ、Rustのコンパイルエラーだ！
 EN: You forgot a semicolon on line 42.
 JP: 42行目にセミコロンを忘れています。
 @detail
-<markdown / code — shown in the chat panel, never spoken>
+<markdown / code — shown in the conversation window, never spoken>
 ```
 - Each `EN:` line is shown as a subtitle while its `JP:` line is spoken.
 - If Claude does not use the tags, all text is treated as subtitle with a neutral mood.

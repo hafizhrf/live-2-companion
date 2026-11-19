@@ -1,7 +1,8 @@
 # Live2Companion — Progress Checklist
 
-**Status:** Phase 0 done · Phase 1 built and verified on macOS. Some items still need a
-hands-on check (🔍), and the Windows-only items (🪟) still need verifying on the Legion.
+**Status:** Phase 0 done · Phase 1 verified on macOS · Phase 3 (Claude brain + screen) working on
+macOS. Phase 2 (voice) is next, and needs GPT-SoVITS on the Legion. Items marked 🔍 still need a
+hands-on check, and items marked 🪟 still need verifying on the Legion.
 **Last updated:** 2026-11-19
 
 Legend:
@@ -33,13 +34,13 @@ Window and rendering:
 - [ ] 🪟 Renders on the Intel iGPU. WebGL `low-power` + `--force_low_power_gpu` are set; check the GPU engine column in Task Manager.
 
 Interaction:
-- [ ] 🔍 Dynamic click-through: empty areas pass clicks to the app behind, the character catches them
-- [ ] 🔍 Drag the character to move the window (> 4 px = drag)
+- [x] Dynamic click-through: empty areas pass clicks to the app behind, the character catches them (confirmed by user)
+- [x] Drag the character to move the window (> 4 px = drag) (confirmed by user)
 - [x] Position saved to config and restored after a restart or hibernation
-- [ ] 🔍 Click reactions: head pat → `happy`, body → `no`
+- [ ] 🔍 Click reactions: head pat → `happy`, body → `no` (a click also opens the ask palette)
 - [x] Gaze is measured from her **eyes** (found automatically from the eye meshes) and scales with distance. Before, the library measured from the canvas center near her waist, so pointing at her body made her look up. Head turn checked: `ParamAngleX` −22 → −30 for a far-left cursor.
 - [ ] 🔍 Gaze tracking feels natural (`LOOK_RADIUS` in [stage.ts](src/live2d/stage.ts))
-- [ ] 🔍 Right-click menu: Gaming Mode / Preview mood / Show pillow / Reset position / Quit
+- [x] Right-click menu: Ask / Conversation / Gaming Mode / Preview mood / Show pillow / Reset position / Quit
 - [ ] 🔍 Mood map checked by eye: right-click → Preview mood → each of the 11 moods looks right ([moods.ts](src/live2d/moods.ts))
 
 Model rig fixes ([rig.ts](src/live2d/rig.ts)):
@@ -72,22 +73,36 @@ Gaming Mode / hibernation:
 - [ ] 🪟 Hibernate kills TTS → `nvidia-smi` shows 0 MB used by it
 
 ## Phase 3 — Claude brain & screen awareness
-- [ ] `ClaudeService`: persistent `claude -p --input-format stream-json --output-format stream-json --include-partial-messages`
-  - auto-restart with backoff
-  - login check
-  - Windows `claude.exe` / `claude.cmd` path resolution
-- [ ] `persona.md` (Huohuo persona, English text + JP voice line, output protocol) via `--append-system-prompt-file`
-- [ ] Streaming line parser → subtitles / TTS queue / mood (falls back to plain subtitles)
-- [ ] Chat input (click character or `CmdOrCtrl+Shift+Space`) + history panel rendering `@detail` markdown
-- [ ] Persist `session_id`; `--resume` after restart or hibernation
-- [ ] Screen capture with `xcap`: active monitor, ≤ 1568 px, JPEG, temp file deleted after sending
-- [ ] "Look" hotkey attaches the screenshot as an image block (fallback: temp path + Read tool)
-- [ ] MCP bridge: app binary in `--mcp` mode (`rmcp`), with tools `capture_screen` and `active_window_info`
-- [ ] Permission profiles Safe / Inherit / Full, always with `--permission-prompts none`
-- [ ] Fast / Deep routing (haiku vs opus) with manual toggle + keyword heuristic, via `--resume` respawn
-- [ ] Working state: `tool_use` stream events → `thinking` motion + bubble text such as "Reading file…"
-- [ ] Hibernate stops Claude; restore resumes the session
-- [ ] Optional passive screen watch (interval, **off by default**, uses quota)
+Brain ([brain.rs](src-tauri/src/brain.rs), [protocol.rs](src-tauri/src/protocol.rs)):
+- [x] Persistent `claude -p` stream-json process using the logged-in CLI. It starts on the first question (verified on macOS).
+- [ ] 🔍 Idle stop after `brain.idleTimeoutMins` (15) and lazy restart on the next question (implemented, not yet observed)
+- [x] Clean environment for the child: parent `CLAUDECODE` / `CLAUDE_CODE_*` vars stripped, `PATH` extended for GUI launches
+- [x] Friendly errors: CLI not found, not logged in, crash output, resume failure (starts a fresh session)
+- [ ] 🪟 Windows `claude.exe` / `claude.cmd` resolution and `CREATE_NO_WINDOW` (code in place)
+- [x] `persona.md` (Huohuo persona, English text + JP voice line, output protocol) via `--append-system-prompt-file`. A user override in `<config dir>/persona.md` takes precedence.
+- [x] Streaming line parser for `@mood` / `EN:` / `JP:` / `@detail`, with fallbacks for untagged text and code fences (6 unit tests)
+- [x] `session_id` persisted; `--resume` after restart, hibernation or a mode change (verified: answers continue after a dev restart)
+- [x] Hibernate stops Claude and the MCP bridge (both processes gone, verified); the session resumes on the next question
+- [x] Working state: `tool_use` events → status pill label ("Looking at your screen") + `thinking` motion (Tail appears)
+- [x] Permission profiles. Safe = `--restricted` + read-only allowlist: verified `ls` allowed, `touch` denied. Inherit = user's own settings. Full = `--dangerously-skip-permissions` behind a confirm. All profiles use `--permission-prompts none`.
+- [ ] 🔍 Switching the permission profile in the conversation window
+- [x] Fast / Deep manual toggle (haiku · low effort vs opus), applied with a `--resume` respawn
+- [ ] 🔍 Deep mode answer check
+- [ ] Automatic Fast/Deep routing (keyword heuristic)
+
+Eyes ([screen.rs](src-tauri/src/screen.rs), [mcp.rs](src-tauri/src/mcp.rs)):
+- [x] Screen capture with `xcap`: monitor of the user's active window, ≤ 1568 px, JPEG in memory only (never on disk)
+- [x] "Active window" skips the companion's own windows and macOS system surfaces (verified: reports VS Code, not Huohuo)
+- [x] MCP bridge: the same binary in `--mcp` mode exposes `capture_screen` + `active_window_info`. Verified over stdio and live: Claude looked at the screen on its own and described an Edge page.
+- [ ] 🔍 Look hotkey `CmdOrCtrl+Shift+L` / palette "Screen" chip attaches a screenshot to the next question
+- [ ] Optional passive screen watch (interval-based, **off by default**, uses quota)
+
+UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](src/detail/main.ts)):
+- [x] **Ask palette**: light, at the top center like Cmd+P, opened with `CmdOrCtrl+Shift+Space` or a click on Huohuo. `Enter` sends and closes; `Esc` or a blur closes. On macOS it is a non-activating NSPanel and gets keyboard focus straight from the hotkey (verified).
+- [x] **Speech bubble** anchored above her head with a tail. It pops in with a spring, reveals words one by one, glides between lines, and the status pill floats above it (verified with a frame sequence).
+- [ ] 🔍 Bubble "Details ›" (clickable) → conversation window
+- [ ] 🔍 Conversation window (light): history, tool activity, markdown details, laptop access, new conversation
+- [ ] 🪟 Palette and conversation window on Windows (regular windows there)
 
 ## Phase 4 — Polish (stretch)
 - [ ] Interactive permission approval bubble (`--permission-prompt-tool` via the MCP bridge)
