@@ -23,6 +23,9 @@ pub fn run() {
             screen::set_app_pid(pid);
         }
     }
+    if let Some(id) = args.iter().position(|a| a == "--spotify-client").and_then(|i| args.get(i + 1)) {
+        crate::spotify::set_client_id(id);
+    }
     if let Some(dir) = args.iter().position(|a| a == "--data-dir").and_then(|i| args.get(i + 1)) {
         let _ = DATA_DIR.set(PathBuf::from(dir));
     }
@@ -85,6 +88,9 @@ fn tools() -> Vec<Value> {
             }),
     ];
     tools.extend(crate::system::tool_definitions());
+    if crate::spotify::available() {
+        tools.extend(crate::spotify::tool_definitions());
+    }
     if DATA_DIR.get().is_some() {
         tools.extend(crate::memory::tool_definitions());
     }
@@ -92,7 +98,7 @@ fn tools() -> Vec<Value> {
 }
 
 fn call_tool(name: &str, args: &Value) -> Value {
-    if let Some(result) = crate::system::call_tool(name, args) {
+    if let Some(result) = crate::system::call_tool(name, args).or_else(|| crate::spotify::call_tool(name, args)) {
         return match result {
             Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
             Err(e) => tool_error(&e),

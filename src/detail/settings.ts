@@ -42,6 +42,7 @@ interface Config {
     chatterSource: RemarkSource;
   };
   palette: { position: "top" | "bottom" };
+  spotify: { clientId: string };
 }
 
 type RemarkSource = "ready" | "ai" | "aiScreen";
@@ -83,7 +84,8 @@ type Row =
   | { kind: "buttons"; label: string; desc?: string; buttons: { label: string; run: () => Promise<unknown> }[] }
   | { kind: "engine"; label: string }
   | { kind: "claude" }
-  | { kind: "usage" };
+  | { kind: "usage" }
+  | { kind: "spotify" };
 
 /** Usage meter (usage.rs): today's totals and the latest turns. */
 interface UsageTotals {
@@ -431,6 +433,7 @@ const SECTIONS: Section[] = [
       { kind: "shortcut", label: "Gaming Mode / Hide", get: (c) => c.hotkeys.gamingMode, set: (v) => ({ hotkeys: { gamingMode: v } }) },
     ],
   },
+  { title: "Spotify", rows: [{ kind: "spotify" }] },
   { title: "Usage", rows: [{ kind: "usage" }] },
 ];
 
@@ -440,6 +443,58 @@ let view: SettingsView | null = null;
 let engine: EngineState | null = null;
 let claude: ClaudeStatus | null = null;
 let usage: UsageSummary | null = null;
+let spotify: { connected: boolean; callback: string } | null = null;
+let spotifyBusy = false;
+
+async function loadSpotify(): Promise<void> {
+  spotify = await invoke<{ connected: boolean; callback: string }>("spotify_status").catch(() => null);
+}
+
+/** Spotify: the Client ID of the user's own app, and connect / disconnect (login in the browser). */
+function spotifyRows(c: Config): HTMLElement[] {
+  const idRow = el("div", "row wide");
+  const idText = el("div", "row-text");
+  idText.append(
+    el("div", "row-label", "Client ID"),
+    el(
+      "div",
+      "row-desc",
+      `From your app in the Spotify Developer Dashboard (Web API). Its Redirect URI must be ${spotify?.callback ?? "http://127.0.0.1:43821/callback"}. Your login is kept in the system's credential store, never in a file.`,
+    ),
+  );
+  const input = el("input", "text-input mono");
+  input.value = c.spotify.clientId;
+  input.placeholder = "32 letters and digits";
+  input.spellcheck = false;
+  input.addEventListener("change", () => void save({ spotify: { clientId: input.value.trim() } }));
+  idRow.append(idText, input);
+
+  const conn = el("div", "row");
+  const text = el("div", "row-text");
+  const on = spotify?.connected ?? false;
+  text.append(
+    el("div", "row-label", on ? "Connected" : "Not connected"),
+    el("div", "row-desc", on ? "She can search and play songs on your Spotify." : "Opens Spotify in your browser to allow Huohuo."),
+  );
+  const btn = el("button", on ? "btn" : "btn allow", spotifyBusy ? "Waiting for the browser…" : on ? "Disconnect" : "Connect");
+  btn.disabled = spotifyBusy;
+  btn.addEventListener("click", async () => {
+    spotifyBusy = !on;
+    render();
+    try {
+      if (on) await invoke("spotify_disconnect");
+      else await invoke("spotify_connect", { clientId: input.value.trim() });
+      toast(on ? "Disconnected" : "Spotify connected!");
+    } catch (err) {
+      toast(String(err), true);
+    }
+    spotifyBusy = false;
+    await loadSpotify();
+    render();
+  });
+  conn.append(text, btn);
+  return [idRow, conn];
+}
 
 /** Today's usage (since local midnight). */
 async function loadUsage(): Promise<void> {
@@ -723,6 +778,7 @@ function control(row: Row, c: Config): HTMLElement {
     }
     case "claude":
     case "usage":
+    case "spotify":
       return claudeRow(claude, () => void checkClaude());
     case "engine": {
       const wrap = el("div", "engine");
@@ -795,6 +851,10 @@ function render(): void {
         card.append(...usageRows());
         continue;
       }
+      if (row.kind === "spotify") {
+        card.append(...spotifyRows(c));
+        continue;
+      }
       const wide = row.kind === "list" || row.kind === "text";
       const line = el("div", `row${wide ? " wide" : ""}`);
       const text = el("div", "row-text");
@@ -831,6 +891,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
   view = await invoke<SettingsView>("settings_get");
   engine = await invoke<EngineState>("voice_setup_status");
   await loadUsage();
+  await loadSpotify();
   render();
   void checkClaude();
   await listen<EngineState>("voice:setup", (e) => {

@@ -31,6 +31,7 @@ const MCP_TOOLS: &[&str] = &[
     "mcp__companion__memory_save",
     "mcp__companion__volume",
     "mcp__companion__media",
+    "mcp__companion__spotify",
 ];
 
 /// Built-in tools available in the Safe profile (`--restricted` removes the rest).
@@ -1192,11 +1193,18 @@ fn prepare_files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     std::fs::write(&persona, full).map_err(|e| e.to_string())?;
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mcp = json!({ "mcpServers": { "companion": {
+    let mut mcp = json!({ "mcpServers": { "companion": {
         "type": "stdio",
         "command": exe.display().to_string(),
         "args": ["--mcp", "--app-pid", std::process::id().to_string(), "--data-dir", data_dir.display().to_string()],
     }}});
+    // Spotify tools only once it is connected (the login itself stays in the credential store).
+    let spotify = app.state::<ConfigState>().snapshot().spotify.client_id;
+    if !spotify.trim().is_empty() && crate::spotify::connected() {
+        if let Some(args) = mcp["mcpServers"]["companion"]["args"].as_array_mut() {
+            args.extend([json!("--spotify-client"), json!(spotify.trim())]);
+        }
+    }
     let mcp_path = cache_dir.join("mcp.json");
     std::fs::write(&mcp_path, mcp.to_string()).map_err(|e| e.to_string())?;
     Ok((persona, mcp_path))

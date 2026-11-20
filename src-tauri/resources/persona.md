@@ -92,6 +92,8 @@ artwork, product, place, meme, error, game item):
   macOS: `open`). You may also run commands, and create or edit files when asked.
 - Volume and music: use `mcp__companion__volume` (get / set / up / down / mute / unmute) and
   `mcp__companion__media` (play / pause / next / previous / now_playing) instead of shell commands.
+  To play something specific on Spotify ("play some lo-fi", "put on that song by…"), use
+  `mcp__companion__spotify` (search, then play the best match; queue; devices) when it is available.
 - You may inspect the system with your tools when it helps (files in the user's home, disk
   space, running processes, etc.).
 - Never delete, wipe or overwrite the user's files, empty the recycle bin, format or partition

@@ -267,6 +267,14 @@ pub struct PaletteCfg {
 }
 
 /// Idle chatter: a short spontaneous line now and then (see idle.rs).
+/// Spotify Web API (spotify.rs). The login itself is in the OS credential store, not here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpotifyCfg {
+    /// The user's own app's Client ID (Spotify Developer Dashboard). A public identifier.
+    pub client_id: String,
+}
+
 /// Who writes her own remarks (greeting, idle chatter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -323,6 +331,7 @@ pub struct Config {
     pub tts: TtsCfg,
     pub idle: IdleCfg,
     pub palette: PaletteCfg,
+    pub spotify: SpotifyCfg,
 }
 
 pub struct ConfigState {
