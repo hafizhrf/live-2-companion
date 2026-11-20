@@ -24,6 +24,7 @@ xcap = "0.9"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 regex = "1"
 tauri-plugin-dialog = "2"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 # Spotlight-like palette on macOS: a non-activating NSPanel can take keyboard focus even though
 # the app has no Dock icon (Accessory policy) and never becomes the active app.

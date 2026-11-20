@@ -100,6 +100,11 @@ pub struct BrainCfg {
     /// Ask the user (Allow / Deny card) for anything the profile does not pre-approve, instead
     /// of refusing it.
     pub ask_permission: bool,
+    /// Start a fresh Claude session (memory brief instead of the whole history) when the user
+    /// comes back after this many minutes, or right after the app starts.
+    pub rotate_idle_mins: u64,
+    /// …or once a turn's prompt grows past this many tokens.
+    pub rotate_prompt_tokens: u64,
 }
 
 impl Default for BrainCfg {
@@ -116,6 +121,8 @@ impl Default for BrainCfg {
             session_id: None,
             idle_timeout_mins: 15,
             ask_permission: true,
+            rotate_idle_mins: 30,
+            rotate_prompt_tokens: 40_000,
         }
     }
 }

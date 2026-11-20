@@ -20,6 +20,8 @@ interface Config {
     addDirs: string[];
     idleTimeoutMins: number;
     askPermission: boolean;
+    rotateIdleMins: number;
+    rotatePromptTokens: number;
   };
   tts: {
     enabled: boolean;
@@ -237,6 +239,32 @@ const SECTIONS: Section[] = [
         unit: "min",
         get: (c) => c.brain.idleTimeoutMins,
         set: (v) => ({ brain: { idleTimeoutMins: v } }),
+      },
+      {
+        kind: "number",
+        label: "Fresh session after",
+        desc: "When you come back after this long (or restart the app), she starts a new Claude session with a short memory brief instead of resending the whole history. 0 = never.",
+        min: 0,
+        max: 1440,
+        unit: "min",
+        get: (c) => c.brain.rotateIdleMins,
+        set: (v) => ({ brain: { rotateIdleMins: v } }),
+      },
+      {
+        kind: "number",
+        label: "…or when a turn sends more than",
+        desc: "Thousands of tokens. Smaller keeps your Claude limits longer; she can still search everything she has heard.",
+        min: 0,
+        max: 500,
+        unit: "k",
+        get: (c) => Math.round(c.brain.rotatePromptTokens / 1000),
+        set: (v) => ({ brain: { rotatePromptTokens: v * 1000 } }),
+      },
+      {
+        kind: "buttons",
+        label: "Her memory",
+        desc: "Her notes (user.md, notes.md) and the archive of everything said, stored only on this computer.",
+        buttons: [{ label: "Open folder", run: () => open("memory") }],
       },
     ],
   },

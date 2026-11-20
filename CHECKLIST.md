@@ -206,14 +206,15 @@ Quick wins (do first):
 - [ ] Auto mode: Fast turns really run at `low` effort (the process is spawned without `--effort`)
 - [x] Latency per turn, logged with the usage meter: input → first token → first spoken line (Rust) → first audio chunk → playback start (the widget reports those two; only when the voice is on)
 
-Memory (decision: our own SQLite with mem0's approach, not the mem0 library. mem0 OSS would need a
-Python/Node sidecar + Qdrant, makes one LLM call per add with prompts tuned for strong models, and is
-ADD-only, so outdated facts pile up):
-- [ ] Memory DB: local SQLite (bundled `rusqlite`) + FTS5: full transcript archive (stays local), facts (profile, preferences, projects), episode summaries, response cache; optional vectors (`sqlite-vec` + an Ollama embedding model), keyword search by default
-- [ ] MCP tools `memory_search` / `memory_add` in the companion server: every backend pulls memory only when it needs it, instead of getting it injected on every turn
-- [ ] Short sessions instead of one endless one: rotate after an idle gap or a token threshold; summarize the old session into memory (local LLM, never Claude); the new session starts with a small memory brief (≈ 500–800 tokens: last summary + relevant facts)
-- [ ] Recall: hybrid search without an LLM (FTS5 BM25 + optional vectors + recency), small top-k with a score threshold; inject only what fits a token budget; "what did we talk about…" answered from the DB without a big model
-- [ ] Write: "remember this" + single-pass fact extraction per finished session (one batched local-LLM call), hash dedupe, a newer fact supersedes the old one (not stored side by side); Settings → Memory to view, edit, delete, export; screenshots are never stored (text only)
+Memory (decision: our own SQLite with Hermes Agent's approach, not the mem0 library. mem0 OSS would
+need a Python/Node sidecar + Qdrant and makes one LLM call per add. Hermes keeps two small curated
+note files frozen into the system prompt per session, archives every session in SQLite + FTS5 and
+gives the agent a search tool that returns real messages without any LLM call):
+- [x] Memory DB ([memory.rs](src-tauri/src/memory.rs)): local SQLite (bundled `rusqlite`, WAL) + FTS5 archive of every exchange (user text, her EN lines + detail; hidden prompts are not stored as the user). The current Claude session's transcript is imported once before it is left, so older talk stays searchable (verified with the real 270k session: 127 messages)
+- [x] MCP tools in the companion server: `memory_search` (FTS5 BM25, each hit with the message before/after, no LLM) and `memory_save` (add / replace / remove in `user.md` ≤1400 chars and `notes.md` ≤2200 chars; refuses to grow past the limit so she consolidates). Persona tells her when to use them
+- [x] Short sessions: a fresh Claude session after the app starts, after `rotateIdleMins` (30) away, or once a turn's prompt passes `rotatePromptTokens` (40k); Settings → Claude. The new session's system prompt carries her notes + the last 8 exchanges (no LLM summary). Greeting after a restart: 13.6k tokens instead of 270k (verified on macOS)
+- [ ] Optional vectors (`sqlite-vec` + an Ollama embedding model) and recency weighting in search
+- [ ] Single-pass fact extraction per finished session with the local LLM (5g) on top of her own `memory_save`; Settings → Memory to view / edit / delete / export (for now: Settings → Claude → Her memory → Open folder)
 - [ ] Screen questions in throwaway sessions (`--no-session-persistence`): only the text answer goes to memory; smaller default image (crop to the active window, ~1280 px) unless detail is needed
 - [ ] Response cache for repeated non-personal questions (not for screen / laptop / time-sensitive ones)
 - [ ] Daily Claude budget (soft cap): over it, route elsewhere and say so in the bubble

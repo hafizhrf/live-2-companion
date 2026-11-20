@@ -1,11 +1,17 @@
 //! Minimal MCP server (stdio, newline-delimited JSON-RPC) exposing the companion's "eyes" to the
 //! Claude CLI. The CLI starts this same binary with `--mcp` (see `brain.rs`), so Claude can call
-//! `capture_screen` / `active_window_info` on its own when the user asks about their screen.
+//! `capture_screen` / `active_window_info` on its own when the user asks about their screen, and
+//! `memory_search` / `memory_save` (memory.rs) to reach her long-term memory.
 //! Runs before any Tauri setup and exits when stdin closes.
 
 use crate::screen;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// The app's data folder (`--data-dir`), where her memory lives.
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 
@@ -16,6 +22,9 @@ pub fn run() {
         if let Ok(pid) = pid.parse() {
             screen::set_app_pid(pid);
         }
+    }
+    if let Some(dir) = args.iter().position(|a| a == "--data-dir").and_then(|i| args.get(i + 1)) {
+        let _ = DATA_DIR.set(PathBuf::from(dir));
     }
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -48,31 +57,48 @@ fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             "serverInfo": { "name": "live2companion", "version": env!("CARGO_PKG_VERSION") },
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": [
-            {
+        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+            Ok(call_tool(name, &args))
+        }
+        _ => Err((-32601, format!("method not found: {method}"))),
+    }
+}
+
+fn tools() -> Vec<Value> {
+    let mut tools = vec![
+            json!({
                 "name": "capture_screen",
                 "description": "Take a screenshot of the monitor the user is currently working on \
                     (the one with the focused window). Use it whenever the user asks about \
                     something on their screen. The floating anime girl in a corner is you, the \
                     companion widget — ignore her.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            },
-            {
+            }),
+            json!({
                 "name": "active_window_info",
                 "description": "Get the app name, window title, process id and bounds of the \
                     user's focused window. Cheaper than a screenshot when the title is enough.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            },
-        ]})),
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-            Ok(call_tool(name))
-        }
-        _ => Err((-32601, format!("method not found: {method}"))),
+            }),
+    ];
+    if DATA_DIR.get().is_some() {
+        tools.extend(crate::memory::tool_definitions());
     }
+    tools
 }
 
-fn call_tool(name: &str) -> Value {
+fn call_tool(name: &str, args: &Value) -> Value {
+    if let Some(dir) = DATA_DIR.get() {
+        if let Some(result) = crate::memory::call_tool(dir, name, args) {
+            return match result {
+                Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
+                Err(e) => tool_error(&e),
+            };
+        }
+    }
     match name {
         "capture_screen" => match screen::capture_active_monitor() {
             Ok(shot) => {

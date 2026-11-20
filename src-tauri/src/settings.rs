@@ -120,6 +120,7 @@ pub fn settings_set_autostart(app: AppHandle, enabled: bool) -> Result<SettingsV
 pub fn settings_open(app: AppHandle, what: String) -> Result<(), String> {
     let path = match what.as_str() {
         "config" => app.path().app_config_dir().map_err(|e| e.to_string())?,
+        "memory" => crate::memory::dir(&app.path().app_data_dir().map_err(|e| e.to_string())?),
         "ttsLog" => app.path().app_cache_dir().map_err(|e| e.to_string())?.join("tts.log"),
         "engine" => crate::voice_setup::engine_dir(&app, &app.state::<ConfigState>().snapshot().tts),
         _ => return Err(format!("Unknown location: {what}")),

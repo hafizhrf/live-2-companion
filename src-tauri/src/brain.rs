@@ -24,7 +24,12 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const PERSONA: &str = include_str!("../resources/persona.md");
 const MAX_ENTRIES: usize = 200;
-const MCP_TOOLS: [&str; 2] = ["mcp__companion__capture_screen", "mcp__companion__active_window_info"];
+const MCP_TOOLS: &[&str] = &[
+    "mcp__companion__capture_screen",
+    "mcp__companion__active_window_info",
+    "mcp__companion__memory_search",
+    "mcp__companion__memory_save",
+];
 
 /// Built-in tools available in the Safe profile (`--restricted` removes the rest).
 #[cfg(not(windows))]
@@ -230,6 +235,11 @@ struct Inner {
     /// A resumed process starts its totals with the whole old session's cost, so the first
     /// result only sets the baseline (its own cost comes from the price table).
     cost_baseline: bool,
+    /// Prompt size of the last turn (tokens): a big one starts a fresh session next time.
+    last_prompt_tokens: u64,
+    /// What the user said this turn (None for hidden prompts) and the job, for the archive.
+    archive_user: Option<String>,
+    archive_job: &'static str,
 }
 
 /// Timing of the turn in progress (usage meter).
@@ -378,6 +388,7 @@ impl Brain {
                 None => return Err("Type a message first.".into()),
             }
         }
+        self.rotate_if_due(app, &mut inner);
         if inner.proc.is_none() {
             if let Err(e) = self.spawn(app, &mut inner) {
                 inner.attachment = attachment;
@@ -431,6 +442,8 @@ impl Brain {
         }
         inner.busy = true;
         inner.quiet = hidden;
+        inner.archive_user = (!hidden).then(|| text.clone());
+        inner.archive_job = job;
         let model = match (cfg.mode, inner.routed) {
             (BrainMode::Deep, _) | (BrainMode::Auto, Some(BrainMode::Deep)) => cfg.deep_model.clone(),
             _ => cfg.fast_model.clone(),
@@ -852,11 +865,63 @@ impl Brain {
             entry.denied = denied;
         }
         self.record_usage(app, inner, msg, error.is_some());
+        let entry_id = inner.current;
+        let failed = error.is_some();
         self.finish_turn(app, inner, error);
+        if !failed {
+            self.archive_turn(app, inner, entry_id);
+        }
         if inner.restart_after_turn {
             self.kill_locked(app, inner, "Stopped.");
         }
         let _ = app.emit("brain:status", status(app, inner));
+    }
+
+    /// Start a fresh session instead of resuming the old one when it is due: after the app
+    /// starts, after a long pause, or when the last prompt got big. She keeps her memory (notes,
+    /// the last exchanges, searchable archive) through the brief in her system prompt.
+    fn rotate_if_due(&self, app: &AppHandle, inner: &mut Inner) {
+        let cfg = app.state::<ConfigState>().snapshot().brain;
+        let Some(session) = cfg.session_id.clone().filter(|s| !s.is_empty()) else { return };
+        let idle = inner.last_activity.map(|t| t.elapsed());
+        let reason = match idle {
+            None => "app started".to_string(),
+            Some(d) if cfg.rotate_idle_mins > 0 && d > Duration::from_secs(cfg.rotate_idle_mins * 60) => {
+                format!("idle {} min", d.as_secs() / 60)
+            }
+            _ if cfg.rotate_prompt_tokens > 0 && inner.last_prompt_tokens > cfg.rotate_prompt_tokens => {
+                format!("prompt {} tokens", inner.last_prompt_tokens)
+            }
+            _ => return,
+        };
+        // What was said before the archive existed stays searchable.
+        if let (Ok(data), Ok(home)) = (app.path().app_data_dir(), app.path().home_dir()) {
+            let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or(home.join(".claude"));
+            crate::memory::import_once(&data, &claude_home, &session);
+        }
+        self.kill_locked(app, inner, "Stopped.");
+        app.state::<ConfigState>().update(|c| c.brain.session_id = None);
+        inner.last_prompt_tokens = 0;
+        eprintln!("[brain] fresh session ({reason})");
+    }
+
+    /// Keep the finished exchange in her long-term memory (memory.rs).
+    fn archive_turn(&self, app: &AppHandle, inner: &mut Inner, entry_id: Option<u64>) {
+        let Ok(data) = app.path().app_data_dir() else { return };
+        let session = app.state::<ConfigState>().snapshot().brain.session_id.unwrap_or_default();
+        let job = inner.archive_job;
+        let user = inner.archive_user.take();
+        let Some(entry) = entry_id.and_then(|id| inner.entries.iter().rev().find(|e| e.id == id)) else { return };
+        let said = entry.says.iter().map(|s| s.en.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let detail = entry.detail.trim();
+        let answer = if detail.is_empty() { said } else { format!("{said}\n{detail}") };
+        let now = crate::usage::now_ms();
+        let mut messages = Vec::new();
+        if let Some(text) = user {
+            messages.push(crate::memory::Message { session: session.clone(), ts_ms: now, role: "user".into(), job: job.into(), text });
+        }
+        messages.push(crate::memory::Message { session, ts_ms: now, role: "huohuo".into(), job: job.into(), text: answer });
+        std::thread::spawn(move || crate::memory::archive(&data, &messages));
     }
 
     /// Log the finished turn's tokens, cost and latency (usage meter).
@@ -893,6 +958,8 @@ impl Brain {
             _ => (meter.model.clone(), crate::usage::list_price(&meter.model, &tokens_of).unwrap_or_default()),
         };
         inner.cost_baseline = true;
+        inner.last_prompt_tokens =
+            tokens_of.input + tokens_of.cache_read + tokens_of.cache_write_5m + tokens_of.cache_write_1h;
         let record = crate::usage::TurnRecord {
             ts: meter.started_ms,
             turn: inner.current.unwrap_or_default(),
@@ -1033,27 +1100,27 @@ fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> 
     args
 }
 
-/// Persona (user override: `<config dir>/persona.md`) and the MCP bridge config.
+/// Persona + memory brief, and the MCP bridge config.
 fn prepare_files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let paths = app.path();
     let config_dir = paths.app_config_dir().map_err(|e| e.to_string())?;
     let cache_dir = paths.app_cache_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
+    let data_dir = paths.app_data_dir().map_err(|e| e.to_string())?;
+    // Her persona (user override: `<config dir>/persona.md`) + her memory brief (notes and the
+    // last exchanges). A resumed session keeps the prompt it started with (the CLI records it).
     let user_persona = config_dir.join("persona.md");
-    let persona = if user_persona.is_file() {
-        user_persona
-    } else {
-        let p = cache_dir.join("persona.md");
-        std::fs::write(&p, PERSONA).map_err(|e| e.to_string())?;
-        p
-    };
+    let base = std::fs::read_to_string(&user_persona).unwrap_or_else(|_| PERSONA.to_string());
+    let persona = cache_dir.join("persona.md");
+    let full = format!("{base}{}", crate::memory::brief(&data_dir, crate::usage::now_ms()));
+    std::fs::write(&persona, full).map_err(|e| e.to_string())?;
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mcp = json!({ "mcpServers": { "companion": {
         "type": "stdio",
         "command": exe.display().to_string(),
-        "args": ["--mcp", "--app-pid", std::process::id().to_string()],
+        "args": ["--mcp", "--app-pid", std::process::id().to_string(), "--data-dir", data_dir.display().to_string()],
     }}});
     let mcp_path = cache_dir.join("mcp.json");
     std::fs::write(&mcp_path, mcp.to_string()).map_err(|e| e.to_string())?;

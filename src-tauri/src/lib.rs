@@ -6,6 +6,7 @@ mod gamedetect;
 mod hibernate;
 mod idle;
 mod mcp;
+mod memory;
 mod protocol;
 mod route;
 mod screen;
