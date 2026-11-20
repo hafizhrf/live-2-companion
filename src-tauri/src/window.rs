@@ -342,7 +342,8 @@ fn focus_palette(app: &AppHandle, palette: &WebviewWindow) {
     }
 }
 
-/// macOS: turn the freshly built palette window into a non-activating, key-capable NSPanel.
+/// macOS: turn the freshly built palette window (still hidden, never key) into a
+/// non-activating, key-capable NSPanel, then show it.
 #[cfg(target_os = "macos")]
 fn make_palette_panel(app: &AppHandle) {
     let handle = app.clone();
@@ -362,6 +363,7 @@ fn make_palette_panel(app: &AppHandle) {
             }
             Err(e) => {
                 eprintln!("[palette] could not convert to NSPanel: {e}");
+                let _ = window.show();
                 let _ = window.set_focus();
             }
         }
@@ -449,6 +451,15 @@ pub fn open_palette(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     #[cfg(windows)]
     {
         builder = builder.additional_browser_args(&browser_args(app));
+    }
+    // macOS: hidden and unfocused until it has become an NSPanel. A window that was already key
+    // is observed by AppKit (Touch Bar responder tracking, KVO); swapping its class afterwards
+    // breaks that observation, and the exception AppKit then throws inside the display cycle
+    // freezes every window of the app while WebKit keeps queueing frames (tens of GB of GPU
+    // memory within minutes).
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.visible(false).focused(false);
     }
     let palette = builder.build()?;
     #[cfg(target_os = "macos")]
