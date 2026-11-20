@@ -32,6 +32,14 @@ const SAFE_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "
 #[cfg(windows)]
 const SAFE_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Bash", "PowerShell"];
 
+/// Built-in tools in the Assistant and Full profiles (`--tools`). Every other built-in tool
+/// (agents, todo lists, notebooks, …) would only add its definition to every request: about
+/// 15k of the 21k tokens a "hi" cost before this list.
+#[cfg(not(windows))]
+const ASSISTANT_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Edit", "Write", "Bash"];
+#[cfg(windows)]
+const ASSISTANT_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Edit", "Write", "Bash", "PowerShell"];
+
 /// Assistant profile: everything is allowed except what [`ASSISTANT_DENIED`] lists.
 const ASSISTANT_ALLOWED: &[&str] = &[
     "Read", "Glob", "Grep", "WebSearch", "WebFetch", "Edit", "Write", "Bash", "PowerShell",
@@ -213,6 +221,33 @@ struct Inner {
     tool_slots: HashMap<String, usize>,
     restart_after_turn: bool,
     attachment: Option<Attachment>,
+    /// The current turn, for the usage meter.
+    meter: Meter,
+    /// The CLI reports cost as a running total per process (overall and per model): what had
+    /// been reported before this turn.
+    cost_seen: f64,
+    model_cost_seen: HashMap<String, f64>,
+    /// A resumed process starts its totals with the whole old session's cost, so the first
+    /// result only sets the baseline (its own cost comes from the price table).
+    cost_baseline: bool,
+}
+
+/// Timing of the turn in progress (usage meter).
+#[derive(Default)]
+struct Meter {
+    job: &'static str,
+    started: Option<Instant>,
+    started_ms: u64,
+    first_token_ms: Option<u64>,
+    first_line_ms: Option<u64>,
+    /// The model this turn was sent to, as configured ("haiku", "opus", or a full id).
+    model: String,
+}
+
+impl Meter {
+    fn since_start(&self) -> Option<u64> {
+        self.started.map(|t| t.elapsed().as_millis() as u64)
+    }
 }
 
 pub struct Brain {
@@ -313,13 +348,14 @@ impl Brain {
     }
 
     pub fn send(&self, app: &AppHandle, text: String) -> Result<(), String> {
-        self.send_turn(app, text, false)
+        self.send_turn(app, text, false, "chat")
     }
 
     /// A prompt the user does not see (idle chatter): only her answer shows up in the history,
     /// and a pending screenshot attachment stays for the user's next question.
-    pub fn remark(&self, app: &AppHandle, prompt: String) -> Result<(), String> {
-        self.send_turn(app, prompt, true)
+    /// `job` names it in the usage meter ("greeting", "chatter").
+    pub fn remark(&self, app: &AppHandle, prompt: String, job: &'static str) -> Result<(), String> {
+        self.send_turn(app, prompt, true, job)
     }
 
     /// (busy, time since the last turn ended or started; None = nothing yet this run).
@@ -328,7 +364,7 @@ impl Brain {
         (inner.busy, inner.last_activity.map(|t| t.elapsed()))
     }
 
-    fn send_turn(&self, app: &AppHandle, text: String, hidden: bool) -> Result<(), String> {
+    fn send_turn(&self, app: &AppHandle, text: String, hidden: bool, job: &'static str) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         if inner.busy {
             return Err("Huohuo is still answering…".into());
@@ -395,6 +431,12 @@ impl Brain {
         }
         inner.busy = true;
         inner.quiet = hidden;
+        let model = match (cfg.mode, inner.routed) {
+            (BrainMode::Deep, _) | (BrainMode::Auto, Some(BrainMode::Deep)) => cfg.deep_model.clone(),
+            _ => cfg.fast_model.clone(),
+        };
+        inner.meter = Meter { job, model, started: Some(Instant::now()), started_ms: crate::usage::now_ms(), ..Default::default() };
+        app.state::<crate::usage::Usage>().begin_turn(app, assistant_id);
         inner.state = "thinking";
         inner.label = None;
         inner.last_activity = Some(Instant::now());
@@ -553,6 +595,9 @@ impl Brain {
         *self.stdin.lock().unwrap() = child.stdin.take();
         inner.proc = Some(Proc { child });
         inner.routed = (cfg.mode == BrainMode::Auto).then_some(BrainMode::Fast);
+        inner.cost_seen = 0.0;
+        inner.model_cost_seen.clear();
+        inner.cost_baseline = false;
         self.stderr_tail.lock().unwrap().clear();
         eprintln!("[brain] started {} ({:?}, {:?})", exe.display(), cfg.mode, cfg.permissions);
 
@@ -738,6 +783,9 @@ impl Brain {
             }
             Some("content_block_delta") => {
                 if event["delta"]["type"] == "text_delta" {
+                    if inner.meter.first_token_ms.is_none() {
+                        inner.meter.first_token_ms = inner.meter.since_start();
+                    }
                     let text = event["delta"]["text"].as_str().unwrap_or_default();
                     let pieces = inner.parser.push(text);
                     self.apply(app, inner, pieces);
@@ -803,6 +851,7 @@ impl Brain {
         if let Some(entry) = current_entry(inner) {
             entry.denied = denied;
         }
+        self.record_usage(app, inner, msg, error.is_some());
         self.finish_turn(app, inner, error);
         if inner.restart_after_turn {
             self.kill_locked(app, inner, "Stopped.");
@@ -810,9 +859,66 @@ impl Brain {
         let _ = app.emit("brain:status", status(app, inner));
     }
 
+    /// Log the finished turn's tokens, cost and latency (usage meter).
+    fn record_usage(&self, app: &AppHandle, inner: &mut Inner, msg: &Value, error: bool) {
+        let usage = &msg["usage"];
+        let tokens = |key: &str| usage[key].as_u64().unwrap_or_default();
+        let meter = std::mem::take(&mut inner.meter);
+        // The CLI's running totals (overall and per model) → this turn's share and model. Exact,
+        // except right after a (re)start, when they still include the resumed session's cost.
+        let total = msg["total_cost_usd"].as_f64().unwrap_or(inner.cost_seen);
+        let delta = (total - inner.cost_seen).max(0.0);
+        inner.cost_seen = total;
+        let mut grown: Option<(String, f64)> = None;
+        if let Some(models) = msg["modelUsage"].as_object() {
+            for (name, m) in models {
+                let now = m["costUSD"].as_f64().unwrap_or_default();
+                let grew = now - inner.model_cost_seen.insert(name.clone(), now).unwrap_or_default();
+                if grew > 0.0 && grown.as_ref().is_none_or(|(_, g)| grew > *g) {
+                    grown = Some((name.clone(), grew));
+                }
+            }
+        }
+        let tokens_of = crate::usage::Tokens {
+            input: tokens("input_tokens"),
+            cache_read: tokens("cache_read_input_tokens"),
+            cache_write_5m: usage["cache_creation"]["ephemeral_5m_input_tokens"].as_u64().unwrap_or_default(),
+            cache_write_1h: usage["cache_creation"]["ephemeral_1h_input_tokens"]
+                .as_u64()
+                .unwrap_or_else(|| tokens("cache_creation_input_tokens")),
+            output: tokens("output_tokens"),
+        };
+        let (model, cost) = match grown {
+            Some((name, _)) if inner.cost_baseline => (name, delta),
+            _ => (meter.model.clone(), crate::usage::list_price(&meter.model, &tokens_of).unwrap_or_default()),
+        };
+        inner.cost_baseline = true;
+        let record = crate::usage::TurnRecord {
+            ts: meter.started_ms,
+            turn: inner.current.unwrap_or_default(),
+            backend: "claude".into(),
+            job: meter.job.into(),
+            model,
+            input: tokens_of.input,
+            cache_read: tokens_of.cache_read,
+            cache_write: tokens_of.cache_write_5m + tokens_of.cache_write_1h,
+            output: tokens_of.output,
+            cost_usd: cost,
+            total_ms: meter.since_start().unwrap_or_default(),
+            first_token_ms: meter.first_token_ms,
+            first_line_ms: meter.first_line_ms,
+            error,
+            ..Default::default()
+        };
+        app.state::<crate::usage::Usage>().record_turn(app, record);
+    }
+
     fn apply(&self, app: &AppHandle, inner: &mut Inner, pieces: Vec<Piece>) {
         if pieces.is_empty() {
             return;
+        }
+        if inner.meter.first_line_ms.is_none() && pieces.iter().any(|p| matches!(p, Piece::Say { .. })) {
+            inner.meter.first_line_ms = inner.meter.since_start();
         }
         let Some(entry) = current_entry(inner) else { return };
         for piece in pieces {
@@ -894,6 +1000,11 @@ fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> 
     }
     args.extend(["--append-system-prompt-file".into(), persona.display().to_string()]);
     args.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
+    // Token diet: only her own MCP server (not the user's servers and claude.ai connectors) and
+    // no skills / slash commands. The Inherit profile keeps the user's whole setup.
+    if cfg.permissions != PermissionProfile::Inherit {
+        args.extend(["--strict-mcp-config", "--disable-slash-commands"].map(String::from));
+    }
 
     let mut allowed: Vec<&str> = MCP_TOOLS.to_vec();
     match cfg.permissions {
@@ -902,11 +1013,15 @@ fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> 
             allowed.extend_from_slice(SAFE_ALLOWED);
         }
         PermissionProfile::Assistant => {
+            args.extend(["--tools".into(), ASSISTANT_TOOLS.join(",")]);
             allowed.extend_from_slice(ASSISTANT_ALLOWED);
             args.extend(["--disallowedTools".into(), ASSISTANT_DENIED.join(",")]);
         }
         PermissionProfile::Inherit => {}
-        PermissionProfile::Full => args.push("--dangerously-skip-permissions".into()),
+        PermissionProfile::Full => {
+            args.extend(["--tools".into(), ASSISTANT_TOOLS.join(",")]);
+            args.push("--dangerously-skip-permissions".into());
+        }
     }
     args.extend(["--allowedTools".into(), allowed.join(",")]);
     for dir in cfg.add_dirs.iter().filter(|d| !d.trim().is_empty()) {
@@ -1084,6 +1199,18 @@ mod tests {
         assert!(denied.contains("PowerShell(Remove-Item:*)") && denied.contains("Bash(rm:*)"));
         assert!(!args.contains(&"--restricted".to_string()));
         assert!(!args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(at("--tools").starts_with("Read,Glob,Grep,WebSearch,WebFetch,Edit,Write,Bash"));
+        assert!(args.contains(&"--strict-mcp-config".to_string()));
+        assert!(args.contains(&"--disable-slash-commands".to_string()));
+    }
+
+    #[test]
+    fn inherit_keeps_the_users_setup() {
+        let cfg = BrainCfg { permissions: PermissionProfile::Inherit, ..Default::default() };
+        let args = build_args(&cfg, Path::new("/p.md"), Path::new("/m.json"));
+        for flag in ["--strict-mcp-config", "--disable-slash-commands", "--tools", "--restricted"] {
+            assert!(!args.contains(&flag.to_string()), "{flag}");
+        }
     }
 
     #[test]

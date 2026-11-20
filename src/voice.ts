@@ -46,8 +46,10 @@ class Download {
   /** Runs the stream to completion (never rejects). */
   async run(): Promise<void> {
     const channel = new Channel<ArrayBuffer>((chunk) => {
+      const first = !this.hasAudio;
       this.chunks.push(chunk);
       this.bytes += chunk.byteLength;
+      if (first && this.hasAudio) void invoke("usage_mark", { stage: "audio" }); // latency meter
       this.notify();
     });
     try {
@@ -229,7 +231,9 @@ export class Voice {
     const started = performance.now();
     pcm.onStart = (delayMs) => {
       window.setTimeout(() => {
-        if (generation === this.generation) this.bubble.say(line, jpChars * this.msPerChar);
+        if (generation !== this.generation) return;
+        this.bubble.say(line, jpChars * this.msPerChar);
+        void invoke("usage_mark", { stage: "playback" }); // latency meter
       }, delayMs);
     };
     let fed = 0;

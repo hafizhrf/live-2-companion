@@ -86,7 +86,7 @@ pub fn greet_on_start(app: &AppHandle) {
         let away = last.map(|t| now_secs().saturating_sub(t));
         mark_seen(&app);
         let claude_ok = cfg.brain.mode != BrainMode::Deep && crate::claude_check::status(&app).ready();
-        if claude_ok && app.state::<Brain>().remark(&app, greet_prompt(away)).is_ok() {
+        if claude_ok && app.state::<Brain>().remark(&app, greet_prompt(away), "greeting").is_ok() {
             return;
         }
         // Local fallback (no Claude yet, or Deep mode): a line for the time of day.
@@ -150,7 +150,7 @@ pub fn spawn(app: AppHandle) {
                 if quiet_for < wait || !user_present() || just_welcomed {
                     continue;
                 }
-                if let Err(e) = app.state::<Brain>().remark(&app, prompt()) {
+                if let Err(e) = app.state::<Brain>().remark(&app, prompt(), "chatter") {
                     eprintln!("[idle] {e}");
                 }
                 last_remark = Some(Instant::now());

@@ -196,15 +196,15 @@ nobody is there (no idle detection), which also keeps the process from ever bein
 recorded.
 
 Quick wins (do first):
-- [ ] Usage meter: read `usage` (input / cache read / cache write / output) and cost from each `result` event; per-turn log + Settings → Usage (today, per backend, per job)
-- [ ] Measure the cost of an empty "hi" turn, then trim: `--strict-mcp-config` (only the companion server), `--disable-slash-commands`, own working dir (app data) + `--add-dir` for the home folder, no user CLAUDE.md / auto-memory except in the Inherit profile; measure again
+- [x] Usage meter: every turn's tokens (input / cache read / cache write / output), cost at list price, model, backend and job (chat / greeting / chatter) go to `<app data>/usage.jsonl` and Settings → Usage (today per job and per model, latest turns). The CLI only reports running totals per process, which after a resume include the whole old session, so the first turn after a start is priced from a table (matches the CLI's own figures, incl. Haiku's >100k tier) and later turns from the totals' difference (verified on macOS)
+- [x] Measured an empty "hi" turn (Haiku, user's real config): 24.7k prompt tokens → **6.2k** with `--strict-mcp-config`, `--disable-slash-commands` and `--tools` limited to the profile's tools (the default tool set alone was ~15k). All profiles except Inherit. Not done, measured as useless: an own working dir (24.8k, and it would break resuming the current session); `--setting-sources ""` (raised it to 41k); `--bare` (refuses OAuth logins). No user CLAUDE.md exists. **Finding:** a real turn today reads ~270k cached tokens, because the one endless session is resumed forever: that is the next big win (short sessions + memory, below)
 - [ ] Where her own remarks come from is a setting, separately for the start-up greeting and for idle chatter (Settings → General):
   - **Ready-made lines** (default, no tokens): a local pool of EN subtitle + JP voice lines, picked by time of day, how long the user was away, and the kind of app in front (coding, browser, music, video, chat, …) from the active window title. Their voice clips are cached on disk after the first synthesis, so they cost no GPU time either
   - **AI, no screenshot**: today's behaviour (time + active window title, no tools), on the cheapest backend (the local LLM once 5g lands; Fast/Haiku until then)
   - **AI with screenshot**: she glances at the screen (small image, throwaway session, nothing kept) and comments on it. Costs the most; Settings says so
 - [ ] Hidden turns don't keep the Claude process alive; macOS idle detection so chatter stops when nobody is there (macOS-gated)
 - [ ] Auto mode: Fast turns really run at `low` effort (the process is spawned without `--effort`)
-- [ ] Latency timestamps per turn, logged with the usage meter: input → first token → first sentence → first audio chunk → playback start
+- [x] Latency per turn, logged with the usage meter: input → first token → first spoken line (Rust) → first audio chunk → playback start (the widget reports those two; only when the voice is on)
 
 Memory (decision: our own SQLite with mem0's approach, not the mem0 library. mem0 OSS would need a
 Python/Node sidecar + Qdrant, makes one LLM call per add with prompts tuned for strong models, and is

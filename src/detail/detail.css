@@ -1520,3 +1520,41 @@ body.welcome-view .notice {
   gap: 6px;
   flex: none;
 }
+
+/* ---------------------------------------------------------------- usage meter */
+
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table + .usage-table {
+  margin-top: 10px;
+}
+
+.usage-table th {
+  font-weight: 600;
+  color: var(--muted);
+  text-align: right;
+  padding: 0 0 4px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.usage-table td {
+  text-align: right;
+  padding: 4px 0 4px 8px;
+  white-space: nowrap;
+}
+
+.usage-table tr + tr td {
+  border-top: 1px solid #f1f3f5;
+}
+
+.usage-table th:first-child,
+.usage-table td:first-child {
+  text-align: left;
+  padding-left: 0;
+  white-space: normal;
+}

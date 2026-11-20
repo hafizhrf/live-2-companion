@@ -14,6 +14,7 @@ mod snip;
 mod speech;
 mod tray;
 mod tts;
+mod usage;
 mod voice_setup;
 mod window;
 
@@ -408,6 +409,7 @@ pub fn run() {
             app.manage(ConfigState::load(&handle));
             app.manage(Geometry::default());
             app.manage(Brain::new());
+            app.manage(usage::Usage::default());
             app.manage(Tts::new());
             app.manage(voice_setup::VoiceSetup::default());
             let hibernation = Hibernation::new();
@@ -504,7 +506,9 @@ pub fn run() {
             close_palette,
             palette_fit,
             open_detail,
-            close_detail
+            close_detail,
+            usage::usage_mark,
+            usage::usage_summary
         ])
         .build(tauri::generate_context!())
         .expect("error while building Live2Companion");

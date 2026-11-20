@@ -66,7 +66,40 @@ type Row =
   | { kind: "shortcut"; label: string; desc?: string; get: (c: Config) => string; set: (v: string) => Patch }
   | { kind: "buttons"; label: string; desc?: string; buttons: { label: string; run: () => Promise<unknown> }[] }
   | { kind: "engine"; label: string }
-  | { kind: "claude" };
+  | { kind: "claude" }
+  | { kind: "usage" };
+
+/** Usage meter (usage.rs): today's totals and the latest turns. */
+interface UsageTotals {
+  turns: number;
+  prompt: number;
+  cacheRead: number;
+  output: number;
+  costUsd: number;
+}
+interface UsageTurn {
+  ts: number;
+  job: string;
+  backend: string;
+  model: string;
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  costUsd: number;
+  totalMs: number;
+  firstTokenMs: number | null;
+  firstLineMs: number | null;
+  firstAudioMs: number | null;
+  playbackMs: number | null;
+  error: boolean;
+}
+interface UsageSummary {
+  today: UsageTotals;
+  byJob: Record<string, UsageTotals>;
+  byModel: Record<string, UsageTotals>;
+  recent: UsageTurn[];
+}
 
 /** Voice engine install state (voice_setup.rs). */
 interface EngineState {
@@ -340,6 +373,7 @@ const SECTIONS: Section[] = [
       { kind: "shortcut", label: "Gaming Mode / Hide", get: (c) => c.hotkeys.gamingMode, set: (v) => ({ hotkeys: { gamingMode: v } }) },
     ],
   },
+  { title: "Usage", rows: [{ kind: "usage" }] },
 ];
 
 // ---------------------------------------------------------------- rendering
@@ -347,6 +381,85 @@ const SECTIONS: Section[] = [
 let view: SettingsView | null = null;
 let engine: EngineState | null = null;
 let claude: ClaudeStatus | null = null;
+let usage: UsageSummary | null = null;
+
+/** Today's usage (since local midnight). */
+async function loadUsage(): Promise<void> {
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  usage = await invoke<UsageSummary>("usage_summary", { sinceMs: midnight.getTime() }).catch(() => null);
+}
+
+const JOBS: Record<string, string> = { chat: "Your questions", greeting: "Greetings", chatter: "Idle chatter" };
+const tokens = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const dollars = (n: number) => `$${n < 0.01 && n > 0 ? n.toFixed(4) : n.toFixed(2)}`;
+const secs = (ms: number | null) => (ms === null ? "–" : `${(ms / 1000).toFixed(1)} s`);
+
+/** A small table: header row + body rows (first column left-aligned, the rest right). */
+function usageTable(head: string[], rows: string[][]): HTMLElement {
+  const table = el("table", "usage-table");
+  const tr = el("tr");
+  head.forEach((h) => tr.append(el("th", "", h)));
+  table.append(tr);
+  for (const row of rows) {
+    const line = el("tr");
+    row.forEach((cell) => line.append(el("td", "", cell)));
+    table.append(line);
+  }
+  return table;
+}
+
+function usageRows(): HTMLElement[] {
+  const refresh = el("button", "btn", "Refresh");
+  refresh.addEventListener("click", () => void loadUsage().then(render));
+  const top = el("div", "row");
+  const text = el("div", "row-text");
+  top.append(text, refresh);
+  if (!usage || usage.today.turns === 0) {
+    text.append(el("div", "row-label", "Today"), el("div", "row-desc", "Nothing sent to Claude yet today."));
+    return [top];
+  }
+  const t = usage.today;
+  const cached = t.prompt > 0 ? Math.round((t.cacheRead / t.prompt) * 100) : 0;
+  text.append(
+    el("div", "row-label", `Today: ${t.turns} turn${t.turns === 1 ? "" : "s"}, ${dollars(t.costUsd)}`),
+    el(
+      "div",
+      "row-desc",
+      `${tokens(t.prompt)} tokens sent (${cached}% read from cache), ${tokens(t.output)} written. ` +
+        "Cost at API list prices; on a Claude plan it shows the share of your limits, not a bill.",
+    ),
+  );
+  const totalsRows = (group: Record<string, UsageTotals>, name: (k: string) => string) =>
+    Object.entries(group).map(([k, v]) => [name(k), String(v.turns), tokens(v.prompt), tokens(v.output), dollars(v.costUsd)]);
+  const groups = el("div", "row wide");
+  groups.append(
+    usageTable(["Job", "Turns", "Sent", "Out", "Cost"], totalsRows(usage.byJob, (k) => JOBS[k] ?? k)),
+    usageTable(["Model", "Turns", "Sent", "Out", "Cost"], totalsRows(usage.byModel, (k) => k)),
+  );
+  const recent = el("div", "row wide");
+  const text2 = el("div", "row-text");
+  text2.append(
+    el("div", "row-label", "Latest turns"),
+    el("div", "row-desc", "Time to her first token, first spoken line and first sound, from when the message was sent."),
+  );
+  recent.append(
+    text2,
+    usageTable(
+      ["Time", "Job", "Sent", "Out", "Token", "Line", "Voice"],
+      usage.recent.map((r) => [
+        new Date(r.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        (JOBS[r.job] ?? r.job) + (r.error ? " (error)" : ""),
+        tokens(r.input + r.cacheRead + r.cacheWrite),
+        tokens(r.output),
+        secs(r.firstTokenMs),
+        secs(r.firstLineMs),
+        secs(r.playbackMs),
+      ]),
+    ),
+  );
+  return [top, groups, recent];
+}
 
 async function checkClaude(): Promise<void> {
   claude = null;
@@ -551,6 +664,7 @@ function control(row: Row, c: Config): HTMLElement {
       return b;
     }
     case "claude":
+    case "usage":
       return claudeRow(claude, () => void checkClaude());
     case "engine": {
       const wrap = el("div", "engine");
@@ -619,6 +733,10 @@ function render(): void {
         card.append(claudeRow(claude, () => void checkClaude()));
         continue;
       }
+      if (row.kind === "usage") {
+        card.append(...usageRows());
+        continue;
+      }
       const wide = row.kind === "list" || row.kind === "text";
       const line = el("div", `row${wide ? " wide" : ""}`);
       const text = el("div", "row-text");
@@ -654,6 +772,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
   toastEl = el("div", "settings-toast");
   view = await invoke<SettingsView>("settings_get");
   engine = await invoke<EngineState>("voice_setup_status");
+  await loadUsage();
   render();
   void checkClaude();
   await listen<EngineState>("voice:setup", (e) => {
@@ -670,5 +789,6 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
 export async function refreshSettings(): Promise<void> {
   view = await invoke<SettingsView>("settings_get");
   engine = await invoke<EngineState>("voice_setup_status");
+  await loadUsage();
   render();
 }
