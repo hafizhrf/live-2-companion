@@ -24,6 +24,12 @@ export interface Anchor {
   y: number;
 }
 
+/** The screen's usable area (work area) horizontally, in window CSS px. */
+export interface ScreenSpan {
+  left: number;
+  width: number;
+}
+
 /** A line to show; `voicedMs` = length of its audio (the words are revealed along with it). */
 interface Line {
   text: string;
@@ -42,6 +48,8 @@ export class Bubble {
   private showing = false;
   private moreWanted = false;
   private anchor: Anchor | null = null;
+  /** Where the screen is relative to the window (from the core, see `setScreen`). */
+  private screen: ScreenSpan | null = null;
   /** Called when the bubble appears (true) or goes away (false). */
   onShowChange: (shown: boolean) => void = () => {};
   private readonly clip: HTMLElement;
@@ -71,10 +79,9 @@ export class Bubble {
 
     // Keep the bubble on the visible part of the display: the window may hang off the left or
     // right edge of the screen when she is dragged against it.
-    const scr = window.screen as Screen & { availLeft?: number };
-    const screenLeft = (scr.availLeft ?? 0) - window.screenX;
-    const visLeft = Math.max(0, screenLeft) + EDGE_MARGIN;
-    const visRight = Math.min(window.innerWidth, screenLeft + scr.availWidth) - EDGE_MARGIN;
+    const span = this.screen ?? domScreenSpan();
+    const visLeft = Math.max(0, span.left) + EDGE_MARGIN;
+    const visRight = Math.min(window.innerWidth, span.left + span.width) - EDGE_MARGIN;
     const w = Math.max(Math.min(340 * ui, visRight - visLeft), 120);
     const left = Math.min(Math.max(anchor.x - w / 2, visLeft), visRight - w);
 
@@ -93,6 +100,16 @@ export class Bubble {
     css.setProperty("--bubble-w", `${w}px`);
     css.setProperty("--tail-x", `${tailX}px`);
     css.setProperty("--bubble-max-h", `${Math.max(anchor.y - 30, 80)}px`);
+  }
+
+  /**
+   * Where the screen's work area is relative to the window (window CSS px), from the window's
+   * real position and monitor. Re-places the bubble if it moved.
+   */
+  setScreen(span: ScreenSpan): void {
+    const same = this.screen && this.screen.left === span.left && this.screen.width === span.width;
+    this.screen = span;
+    if (!same && this.anchor) this.place(this.anchor);
   }
 
   /** Queue a spoken line. With `voicedMs` the reveal follows the audio of that length. */
@@ -286,4 +303,13 @@ export class Bubble {
     const r = this.bubble.getBoundingClientRect();
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom + 8;
   }
+}
+
+/**
+ * Fallback until the core has reported the real position: the DOM's idea of it. Accurate in
+ * WebView2, but WKWebView (macOS) does not report the window's screen position.
+ */
+function domScreenSpan(): ScreenSpan {
+  const scr = window.screen as Screen & { availLeft?: number };
+  return { left: (scr.availLeft ?? 0) - window.screenX, width: scr.availWidth };
 }

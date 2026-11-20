@@ -1,6 +1,6 @@
 import "@fontsource-variable/fredoka"; // the speech bubble's rounded, playful font (OFL)
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 import { ipc, type WidgetSettings } from "./ipc";
 import { Stage } from "./live2d/stage";
@@ -27,6 +27,7 @@ import {
 import { Voice, tts } from "./voice";
 
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
+const IS_MAC = navigator.userAgent.includes("Mac");
 
 /** Open hand (pat cursor) shown over her head. */
 const HAND_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
@@ -125,13 +126,24 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble
   bubble.place(stage.headTop);
   window.addEventListener("resize", () => bubble.place(stage.headTop));
   // Dragged against a screen edge: keep the bubble on the visible part (once per frame).
+  // Windows: the DOM knows where the window is (WebView2). macOS: WKWebView's window.screenX is
+  // not the real position, so the window's position and monitor come from the core instead.
+  const win = getCurrentWindow();
+  const trackScreen = async (): Promise<void> => {
+    const [pos, scale, monitor] = await Promise.all([win.innerPosition(), win.scaleFactor(), currentMonitor()]);
+    if (!monitor) return;
+    const area = monitor.workArea;
+    bubble.setScreen({ left: (area.position.x - pos.x) / scale, width: area.size.width / scale });
+  };
+  if (IS_MAC) void trackScreen().catch(() => {});
   let placing = false;
-  await getCurrentWindow().onMoved(() => {
+  await win.onMoved(() => {
     if (placing) return;
     placing = true;
     requestAnimationFrame(() => {
       placing = false;
-      bubble.place(stage.headTop);
+      if (IS_MAC) void trackScreen().catch(() => {});
+      else bubble.place(stage.headTop);
     });
   });
   const ask = new ApprovalCard(document.getElementById("ask") as HTMLElement);
