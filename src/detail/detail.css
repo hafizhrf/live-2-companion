@@ -410,6 +410,7 @@ kbd {
 
 .msg.assistant {
   align-self: flex-start;
+  max-width: 100%; /* long answers (code, tables) use the whole width */
   background: var(--soft);
   border: 1px solid var(--line);
   border-bottom-left-radius: 4px;
@@ -514,20 +515,27 @@ kbd {
   border: 1px solid var(--line);
   padding: 9px 11px;
   border-radius: 8px;
-  overflow-x: auto;
   margin: 0 0 8px;
+  /* Long lines wrap: no sideways scrolling (and nothing hidden) in this narrow window. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .detail pre code {
   background: none;
   padding: 0;
+  font-size: 12px;
 }
 
 .detail a {
   color: var(--teal);
 }
 
+/* A table keeps whole words in its cells; one that is still too wide scrolls on its own. */
 .detail table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin-bottom: 8px;
   font-size: 12.5px;
@@ -537,6 +545,38 @@ kbd {
 .detail td {
   border: 1px solid var(--line);
   padding: 3px 7px;
+  overflow-wrap: break-word;
+  vertical-align: top;
+}
+
+/* Long identifiers / commands in a cell may break anywhere, so columns stay readable. */
+.detail td code,
+.detail th code {
+  overflow-wrap: anywhere;
+}
+
+.detail th {
+  background: #eef1f5;
+  text-align: left;
+}
+
+.detail blockquote {
+  margin: 0 0 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid #d5dae1;
+  color: var(--muted);
+}
+
+.detail img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.detail hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 10px 0;
 }
 
 /* ---------------------------------------------------------------- composer */
@@ -682,11 +722,55 @@ kbd {
   font-size: 11px;
   color: #9aa1ab;
   white-space: nowrap;
+  /* Never push the send button out of the row: the hint gives way first. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-@media (max-width: 430px) {
+/* Screen + Image chips, the mode switch and the hint need ~560 px. */
+@media (max-width: 580px) {
   .keyhint {
     display: none;
+  }
+}
+
+/* Header and composer controls keep their size; the status text and the hint give way. */
+header > .btn,
+header > .icon-btn,
+.tools-row > .chip,
+.tools-row > .seg,
+.tools-row > .send {
+  flex: none;
+}
+
+/* Narrow window (down to the 340 px minimum): icon-only buttons, tighter mode switch. */
+@media (max-width: 420px) {
+  .btn .label,
+  .chip .label {
+    display: none;
+  }
+
+  .chip {
+    padding: 5px 8px;
+  }
+
+  #new {
+    padding: 6px 8px;
+  }
+
+  .tools-row .seg button {
+    padding: 2px 8px;
+  }
+
+  /* The laptop-access menu is wider than the space left of its button: span the window. */
+  .dd-menu {
+    position: fixed;
+    top: 50px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
   }
 }
 
@@ -741,8 +825,14 @@ kbd {
   display: block;
 }
 
+/* Both directions: a horizontal scrollbar without a height is drawn over the content below it. */
 ::-webkit-scrollbar {
   width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -833,11 +923,19 @@ body.settings-view #composer {
   border-radius: 12px;
 }
 
+/* A control that doesn't fit beside its label (narrow window) moves below it, right-aligned,
+   instead of squeezing the description into a one-word column. */
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 11px 14px;
+}
+
+.row:not(.wide) > :not(.row-text) {
+  flex: none;
+  margin-left: auto;
 }
 
 .row + .row {
@@ -846,12 +944,17 @@ body.settings-view #composer {
 
 .row.wide {
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
   gap: 7px;
 }
 
+.row.wide > .row-text {
+  flex: none; /* the 150px basis is a width for side-by-side rows, not a height */
+}
+
 .row-text {
-  flex: 1;
+  flex: 1 1 150px;
   min-width: 0;
 }
 
@@ -913,11 +1016,15 @@ body.settings-view #composer {
   align-items: center;
   gap: 10px;
   flex: none;
-  width: 170px;
+  width: 180px;
 }
 
 .slider input {
   flex: 1;
+  /* A range input is ~129 px wide by default and won't shrink below that on its own, which
+     pushed the value ("1100px") out of the card. */
+  min-width: 0;
+  width: 100%;
   height: 4px;
   margin: 0;
   appearance: none;
@@ -937,7 +1044,9 @@ body.settings-view #composer {
 }
 
 .slider-value {
-  width: 46px;
+  flex: none;
+  min-width: 46px;
+  white-space: nowrap;
   text-align: right;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
