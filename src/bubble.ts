@@ -21,6 +21,9 @@ const HEIGHT_MS = 380;
 const EDGE_MARGIN = 10;
 /** Floating status text: longest label (letters are animated, not ellipsized) and its exit timing. */
 const PILL_MAX_CHARS = 32;
+/** Cloud exit: one blob's deflate and the delay between blobs (style.css: gas-out, --out). */
+const CLOUD_OUT_MS = 340;
+const CLOUD_OUT_STAGGER_MS = 22;
 const PILL_OUT_MS = 260; // one letter's exit (style.css: ch-out)
 const PILL_OUT_STAGGER_MS = 18; // delay between letters (style.css: --i × 18ms)
 
@@ -141,6 +144,8 @@ export class Bubble {
         el.style.setProperty("--in", fresh ? `${(n * 0.04).toFixed(2)}s` : "0s");
         this.gas.append(el);
       }
+      // Leaving: the last blob to puff out is the first to go.
+      el.style.setProperty("--out", `${((blobs.length - 1 - n) * CLOUD_OUT_STAGGER_MS).toFixed(0)}ms`);
       const set = (k: string, v: string) => el.style.setProperty(k, v);
       set("--x", ((b.x + 4) / gw).toFixed(4));
       set("--y", ((b.y + 4) / gh).toFixed(4));
@@ -351,6 +356,8 @@ export class Bubble {
     }
 
     if (!wasShowing) {
+      window.clearTimeout(this.leaveTimer); // a new line while the cloud is still leaving
+      this.bubble.classList.remove("leaving");
       this.showing = true;
       this.bubble.classList.add("show");
       this.onShowChange(true);
@@ -385,11 +392,28 @@ export class Bubble {
 
   private hide(): void {
     this.cancelTimers();
-    if (this.showing) this.onShowChange(false);
+    const wasShowing = this.showing;
+    if (wasShowing) this.onShowChange(false);
     this.showing = false;
-    this.bubble.classList.remove("show", "has-more");
+    this.bubble.classList.remove("has-more");
+    if (wasShowing) {
+      // The words fade, then the cloud deflates blob by blob (style.css: .leaving), then it goes.
+      const blobs = this.gas.querySelectorAll(".b").length;
+      this.bubble.classList.add("leaving");
+      window.clearTimeout(this.leaveTimer);
+      this.leaveTimer = window.setTimeout(
+        () => {
+          this.bubble.classList.remove("show", "leaving");
+          this.gas.replaceChildren(); // gone (rebuilt when it shows again); keeps them from re-growing
+        },
+        CLOUD_OUT_MS + blobs * CLOUD_OUT_STAGGER_MS,
+      );
+    }
     this.liftPill();
   }
+
+  /** Ends the cloud's exit (see hide). */
+  private leaveTimer: number | undefined;
 
   /** Float the status pill above the bubble while it is visible. */
   private liftPill(): void {
@@ -426,15 +450,18 @@ function cloudBlobs(w: number, h: number, ui: number): Blob[] {
   const d = Math.min(Math.max(h * 1.4, 64 * ui), 110 * ui);
   const r = (n: number, k: number) => (Math.sin(n * 12.9898 + k * 78.233) * 43758.5453) % 1; // stable pseudo-random
   const span = w * 0.8;
-  const nTop = Math.max(2, Math.round(span / (d * 0.42)) + 1);
-  const nBottom = Math.max(1, nTop - 1);
+  // Few lumps: spaced about 0.62 × their size, two fewer along the bottom.
+  const nTop = Math.max(2, Math.round(span / (d * 0.62)) + 1);
+  const nBottom = Math.max(1, nTop - 2);
   const blobs: { x: number; y: number; s: number }[] = [];
   for (let i = 0; i < nTop; i++) {
     blobs.push({ x: w * 0.1 + (i * span) / (nTop - 1), y: h * (0.16 + r(i, 7) * 0.04), s: d * (0.92 + Math.abs(r(i, 1)) * 0.2) });
   }
   for (let i = 0; i < nBottom; i++) {
-    const x = nBottom === 1 ? w / 2 : w * 0.15 + (i * w * 0.7) / (nBottom - 1);
-    blobs.push({ x, y: h * (0.84 + r(i, 8) * 0.04), s: d * (0.9 + Math.abs(r(i, 2)) * 0.16) });
+    // Kept towards the middle so the bottom never pinches in under the text.
+    const edge = nBottom === 2 ? 0.3 : 0.2;
+    const x = nBottom === 1 ? w / 2 : w * edge + (i * w * (1 - 2 * edge)) / (nBottom - 1);
+    blobs.push({ x, y: h * (0.8 + r(i, 8) * 0.04), s: d * (0.86 + Math.abs(r(i, 2)) * 0.12) });
   }
   blobs.push({ x: w * 0.06, y: h / 2, s: d * 0.95 }, { x: w * 0.94, y: h / 2, s: d * 0.95 });
   return blobs.map((b, i) => ({

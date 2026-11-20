@@ -167,6 +167,28 @@ canvas#stage {
   bottom: calc(var(--anchor-bottom) + var(--cloud-below, 0px));
 }
 
+/* The cloud's blobs puff out and deflate on their own, so the cloud itself only fades: scaling
+   the filtered layer re-renders the blur every frame, which stutters in WebKit. */
+.bubble.cloud:not(.show) {
+  transform: none;
+}
+
+/* Leaving (bubble.ts hide): the words fade first, then the blobs deflate one by one. */
+.bubble.cloud.leaving .clip {
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.bubble.cloud.leaving .gas i {
+  animation:
+    gas-drift var(--t, 6s) ease-in-out var(--d, 0s) infinite alternate,
+    gas-out 340ms cubic-bezier(0.55, 0, 0.75, 0.3) calc(120ms + var(--out, 0ms)) forwards;
+}
+
+.bubble.cloud.leaving .gas .core {
+  animation: gas-out 300ms cubic-bezier(0.55, 0, 0.75, 0.3) 120ms forwards;
+}
+
 .bubble.cloud.show {
   transition:
     opacity 260ms ease,
@@ -249,6 +271,12 @@ canvas#stage {
 
 @keyframes gas-grow {
   from {
+    transform: scale(0);
+  }
+}
+
+@keyframes gas-out {
+  to {
     transform: scale(0);
   }
 }
