@@ -112,6 +112,44 @@ impl Tts {
         result
     }
 
+    /// Like [`Self::synthesize`], but kept on disk: a ready-made line is synthesized once and
+    /// played from its file afterwards (no GPU). The key covers the text and every voice setting,
+    /// so a new voice simply misses the cache.
+    pub fn synthesize_cached(
+        &self,
+        app: &AppHandle,
+        text: &str,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<(), String> {
+        let cfg = app.state::<ConfigState>().snapshot().tts;
+        let Some(dir) = app.path().app_cache_dir().ok().map(|d| d.join("voice-lines")) else {
+            return self.synthesize(app, text, on_chunk);
+        };
+        let file = dir.join(format!("{:016x}.wav", cache_key(&cfg, &crate::voice_setup::ref_audio(app, &cfg), text)));
+        if let Ok(bytes) = std::fs::read(&file) {
+            for chunk in bytes.chunks(32 * 1024) {
+                if !on_chunk(chunk) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        let mut all = Vec::new();
+        let mut complete = true;
+        let result = self.synthesize(app, text, &mut |chunk: &[u8]| {
+            all.extend_from_slice(chunk);
+            let go_on = on_chunk(chunk);
+            complete &= go_on;
+            go_on
+        });
+        // Only a whole line is kept (not one cut off by a cancel).
+        if result.is_ok() && complete && all.len() > 44 {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&file, &all);
+        }
+        result
+    }
+
     /// Kill the server (hibernate, quit, voice turned off).
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
@@ -374,4 +412,18 @@ impl Service for TtsService {
     fn resume(&self, _app: &AppHandle) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// Cache key of a synthesized line: the text and everything that changes how it sounds.
+fn cache_key(cfg: &TtsCfg, ref_audio: &impl std::fmt::Debug, text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    format!("{ref_audio:?}").hash(&mut h);
+    cfg.ref_text.hash(&mut h);
+    cfg.ref_lang.hash(&mut h);
+    cfg.text_lang.hash(&mut h);
+    cfg.engine_config.hash(&mut h);
+    serde_json::to_string(&cfg.params).unwrap_or_default().hash(&mut h);
+    h.finish()
 }

@@ -240,6 +240,10 @@ struct Inner {
     /// What the user said this turn (None for hidden prompts) and the job, for the archive.
     archive_user: Option<String>,
     archive_job: &'static str,
+    /// Last time the user (not a hidden prompt) talked to her, and when the process started:
+    /// idle chatter alone does not keep the Claude process alive.
+    last_user_activity: Option<Instant>,
+    spawned_at: Option<Instant>,
 }
 
 /// Timing of the turn in progress (usage meter).
@@ -358,14 +362,19 @@ impl Brain {
     }
 
     pub fn send(&self, app: &AppHandle, text: String) -> Result<(), String> {
-        self.send_turn(app, text, false, "chat")
+        self.send_turn(app, text, false, "chat", None)
     }
 
     /// A prompt the user does not see (idle chatter): only her answer shows up in the history,
     /// and a pending screenshot attachment stays for the user's next question.
     /// `job` names it in the usage meter ("greeting", "chatter").
     pub fn remark(&self, app: &AppHandle, prompt: String, job: &'static str) -> Result<(), String> {
-        self.send_turn(app, prompt, true, job)
+        self.send_turn(app, prompt, true, job, None)
+    }
+
+    /// A hidden prompt with a screenshot (JPEG, base64) for her to react to.
+    pub fn remark_with_image(&self, app: &AppHandle, prompt: String, job: &'static str, jpeg_b64: String) -> Result<(), String> {
+        self.send_turn(app, prompt, true, job, Some(jpeg_b64))
     }
 
     /// (busy, time since the last turn ended or started; None = nothing yet this run).
@@ -374,12 +383,24 @@ impl Brain {
         (inner.busy, inner.last_activity.map(|t| t.elapsed()))
     }
 
-    fn send_turn(&self, app: &AppHandle, text: String, hidden: bool, job: &'static str) -> Result<(), String> {
+    fn send_turn(
+        &self,
+        app: &AppHandle,
+        text: String,
+        hidden: bool,
+        job: &'static str,
+        image: Option<String>,
+    ) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         if inner.busy {
             return Err("Huohuo is still answering…".into());
         }
-        let attachment = if hidden { None } else { inner.attachment.take() };
+        // A hidden prompt brings its own image (if any) and leaves the user's pending one alone.
+        let attachment = if hidden {
+            image.map(|jpeg_b64| Attachment { jpeg_b64, thumb_b64: String::new(), kind: ATTACH_SCREENSHOT })
+        } else {
+            inner.attachment.take()
+        };
         let mut text = text.trim().to_string();
         if text.is_empty() {
             match &attachment {
@@ -391,7 +412,9 @@ impl Brain {
         self.rotate_if_due(app, &mut inner);
         if inner.proc.is_none() {
             if let Err(e) = self.spawn(app, &mut inner) {
-                inner.attachment = attachment;
+                if !hidden {
+                    inner.attachment = attachment;
+                }
                 return Err(e);
             }
         }
@@ -443,6 +466,9 @@ impl Brain {
         inner.busy = true;
         inner.quiet = hidden;
         inner.archive_user = (!hidden).then(|| text.clone());
+        if !hidden {
+            inner.last_user_activity = Some(Instant::now());
+        }
         inner.archive_job = job;
         let model = match (cfg.mode, inner.routed) {
             (BrainMode::Deep, _) | (BrainMode::Auto, Some(BrainMode::Deep)) => cfg.deep_model.clone(),
@@ -543,7 +569,8 @@ impl Brain {
     pub fn reap_idle(&self, app: &AppHandle) {
         let timeout = app.state::<ConfigState>().snapshot().brain.idle_timeout_mins;
         let mut inner = self.inner.lock().unwrap();
-        let idle_for = inner.last_activity.map(|t| t.elapsed()).unwrap_or_default();
+        // Since the user last talked to her (hidden remarks don't count), or since it started.
+        let idle_for = inner.last_user_activity.max(inner.spawned_at).map(|t| t.elapsed()).unwrap_or_default();
         if timeout > 0 && inner.proc.is_some() && !inner.busy && idle_for > Duration::from_secs(timeout * 60) {
             self.kill_locked(app, &mut inner, "Stopped.");
             let st = status(app, &inner);
@@ -608,6 +635,7 @@ impl Brain {
         *self.stdin.lock().unwrap() = child.stdin.take();
         inner.proc = Some(Proc { child });
         inner.routed = (cfg.mode == BrainMode::Auto).then_some(BrainMode::Fast);
+        inner.spawned_at = Some(Instant::now());
         inner.cost_seen = 0.0;
         inner.model_cost_seen.clear();
         inner.cost_baseline = false;
@@ -717,6 +745,9 @@ impl Brain {
             let _ = app.emit("brain:entry", &*entry);
         }
         inner.current = None;
+        if !inner.quiet {
+            inner.last_user_activity = Some(Instant::now());
+        }
         inner.busy = false;
         inner.quiet = false;
         inner.state = if inner.proc.is_some() { "idle" } else { "offline" };
@@ -1045,8 +1076,9 @@ fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> 
     let (model, effort) = match cfg.mode {
         BrainMode::Fast => (&cfg.fast_model, &cfg.fast_effort),
         BrainMode::Deep => (&cfg.deep_model, &cfg.deep_effort),
-        // Auto starts on the fast model with the default effort; messages switch it as needed.
-        BrainMode::Auto => (&cfg.fast_model, &String::new()),
+        // Auto starts on the fast model and effort; a message that needs Deep switches both
+        // (`apply_flag_settings` overrides `--effort`, checked against the CLI).
+        BrainMode::Auto => (&cfg.fast_model, &cfg.fast_effort),
     };
     let mut args: Vec<String> = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",

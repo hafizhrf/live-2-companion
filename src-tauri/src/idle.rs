@@ -1,11 +1,15 @@
 //! Idle chatter: now and then, when the user is at the PC but has not talked to her for a while,
 //! Huohuo says one short spontaneous line (time of day, the app they are in, a gentle reminder).
 //!
-//! Cheap and private by design: Fast mode only, no tools, no screenshot — just the time and the
-//! active window's title. Never while hibernated, answering, or in Deep mode.
+//! Where her remarks come from is a setting (`idle.greetSource` / `idle.chatterSource`):
+//! - `ready` (default): local lines picked by the widget from the time of day, how long the user
+//!   was away and the kind of app in front ([`app_kind`]). No tokens at all.
+//! - `ai`: Claude's fast model writes it from the time and the active window's title, no tools.
+//! - `aiScreen`: the same with a small screenshot of the screen. Costs the most.
+//! Never while hibernated or answering; the AI sources also not in Deep mode.
 
 use crate::brain::Brain;
-use crate::config::{BrainMode, ConfigState};
+use crate::config::{BrainMode, ConfigState, RemarkSource};
 use crate::hibernate::{Hibernation, Mode};
 use crate::screen;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -85,11 +89,14 @@ pub fn greet_on_start(app: &AppHandle) {
         let last = LAST_SEEN_AT_START.get().copied().flatten();
         let away = last.map(|t| now_secs().saturating_sub(t));
         mark_seen(&app);
-        let claude_ok = cfg.brain.mode != BrainMode::Deep && crate::claude_check::status(&app).ready();
-        if claude_ok && app.state::<Brain>().remark(&app, greet_prompt(away), "greeting").is_ok() {
+        let source = cfg.idle.greet_source;
+        let claude_ok = source != RemarkSource::Ready
+            && cfg.brain.mode != BrainMode::Deep
+            && crate::claude_check::status(&app).ready();
+        if claude_ok && ai_remark(&app, source, greet_prompt(away), "greeting").is_ok() {
             return;
         }
-        // Local fallback (no Claude yet, or Deep mode): a line for the time of day.
+        // Ready-made line (the setting, no Claude yet, or Deep mode): time of day / time away.
         let _ = app.emit_to(crate::window::MAIN, "easter:greet", serde_json::json!({ "awaySecs": away }));
     });
 }
@@ -130,7 +137,8 @@ pub fn spawn(app: AppHandle) {
             loop {
                 std::thread::sleep(Duration::from_secs(30));
                 let cfg = app.state::<ConfigState>().snapshot();
-                if !cfg.idle.enabled || cfg.brain.mode == BrainMode::Deep {
+                let source = cfg.idle.chatter_source;
+                if !cfg.idle.enabled || (source != RemarkSource::Ready && cfg.brain.mode == BrainMode::Deep) {
                     continue;
                 }
                 if app.state::<Hibernation>().mode() != Mode::Active {
@@ -150,7 +158,10 @@ pub fn spawn(app: AppHandle) {
                 if quiet_for < wait || !user_present() || just_welcomed {
                     continue;
                 }
-                if let Err(e) = app.state::<Brain>().remark(&app, prompt(), "chatter") {
+                if source == RemarkSource::Ready {
+                    let kind = screen::active_window().map(|w| app_kind(&w.app, &w.title)).unwrap_or("other");
+                    let _ = app.emit_to(crate::window::MAIN, "easter:chatter", serde_json::json!({ "kind": kind }));
+                } else if let Err(e) = ai_remark(&app, source, prompt(), "chatter") {
                     eprintln!("[idle] {e}");
                 }
                 last_remark = Some(Instant::now());
@@ -158,6 +169,51 @@ pub fn spawn(app: AppHandle) {
             }
         })
         .expect("spawn idle chatter");
+}
+
+/// A remark written by Claude; with `AiScreen` she also gets a small screenshot to react to.
+fn ai_remark(app: &AppHandle, source: RemarkSource, prompt: String, job: &'static str) -> Result<(), String> {
+    let brain = app.state::<Brain>();
+    if source == RemarkSource::AiScreen {
+        if let Ok(shot) = screen::capture_active_monitor() {
+            let prompt = format!(
+                "{prompt} A small screenshot of their screen is attached: you may react lightly to what \
+                 they are doing. Never read out private details (messages, names, numbers)."
+            );
+            return brain.remark_with_image(app, prompt, job, shot.jpeg_b64);
+        }
+    }
+    brain.remark(app, prompt, job)
+}
+
+/// What kind of app is in front, from its name and window title (for the ready-made lines).
+pub fn app_kind(app: &str, title: &str) -> &'static str {
+    let a = app.to_lowercase();
+    let t = title.to_lowercase();
+    let any = |hay: &str, needles: &[&str]| needles.iter().any(|n| hay.contains(n));
+    if any(&t, &["youtube", "netflix", "prime video", "disney+", "twitch", "bilibili", "crunchyroll"])
+        || any(&a, &["vlc", "iina", "mpv", "quicktime", "netflix"])
+    {
+        "video"
+    } else if any(&a, &["spotify", "music", "apple music", "tidal", "deezer"]) || t.contains("spotify") {
+        "music"
+    } else if any(&a, &["discord", "slack", "whatsapp", "telegram", "line", "messages", "teams", "zoom"]) {
+        "chat"
+    } else if any(&a, &[
+        "code", "cursor", "xcode", "terminal", "iterm", "warp", "ghostty", "powershell", "windowsterminal",
+        "intellij", "idea", "pycharm", "webstorm", "android studio", "rider", "zed", "sublime", "nvim", "vim",
+    ]) || any(&t, &["visual studio", ".rs", ".ts", ".py", ".dart", ".swift", "github"])
+    {
+        "coding"
+    } else if any(&a, &["word", "pages", "notion", "obsidian", "excel", "numbers", "powerpoint", "keynote", "figma"])
+        || any(&t, &["google docs", "google sheets", "docs.google"])
+    {
+        "work"
+    } else if any(&a, &["chrome", "safari", "edge", "firefox", "arc", "brave", "opera", "msedge"]) {
+        "browser"
+    } else {
+        "other"
+    }
 }
 
 /// A random wait between the configured minimum and maximum.
@@ -205,12 +261,12 @@ fn local_time() -> String {
     }
 }
 
-/// Keyboard/mouse used recently. Unknown (not Windows): assume present.
+/// Keyboard/mouse used recently. Unknown (Linux): assume present.
 fn user_present() -> bool {
     input_idle().is_none_or(|idle| idle < PRESENT_WITHIN)
 }
 
-/// Time since the last keyboard/mouse input anywhere (Windows), or None if unknown.
+/// Time since the last keyboard/mouse input anywhere (Windows, macOS), or None if unknown.
 fn input_idle() -> Option<Duration> {
     #[cfg(windows)]
     {
@@ -223,6 +279,37 @@ fn input_idle() -> Option<Duration> {
         let idle_ms = unsafe { GetTickCount() }.wrapping_sub(info.dwTime);
         Some(Duration::from_millis(idle_ms as u64))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+        }
+        // kCGEventSourceStateHIDSystemState, kCGAnyInputEventType. Needs no permission.
+        let secs = unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) };
+        (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_kinds() {
+        assert_eq!(app_kind("Google Chrome", "Lofi girl - YouTube"), "video");
+        assert_eq!(app_kind("Code", "brain.rs — Live2Companion"), "coding");
+        assert_eq!(app_kind("Spotify", "Spotify Premium"), "music");
+        assert_eq!(app_kind("Discord", "#general"), "chat");
+        assert_eq!(app_kind("Safari", "Hacker News"), "browser");
+        assert_eq!(app_kind("Finder", "Downloads"), "other");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_input_idle_is_known() {
+        assert!(input_idle().is_some());
+    }
 }

@@ -41,7 +41,11 @@ class Download {
   finished = false;
   private wake: (() => void)[] = [];
 
-  constructor(private readonly text: string) {}
+  /** `cache`: a ready-made line, kept on disk after its first synthesis. */
+  constructor(
+    private readonly text: string,
+    private readonly cache = false,
+  ) {}
 
   /** Runs the stream to completion (never rejects). */
   async run(): Promise<void> {
@@ -53,7 +57,7 @@ class Download {
       this.notify();
     });
     try {
-      await invoke("tts_stream", { id: this.id, text: this.text, channel });
+      await invoke("tts_stream", { id: this.id, text: this.text, channel, cache: this.cache });
     } catch (err) {
       console.warn("[voice]", err);
     }
@@ -152,12 +156,15 @@ export class Voice {
     return Math.max(this.player.mouthOpen(), this.silent.value());
   }
 
-  /** Queue a line. Its stream starts as soon as the previous line's stream has finished. */
-  speak(line: Say): void {
+  /**
+   * Queue a line. Its stream starts as soon as the previous line's stream has finished.
+   * `cache`: a ready-made line (fixed text): its voice is kept on disk after the first time.
+   */
+  speak(line: Say, cache = false): void {
     const jp = line.jp?.trim();
     let download: Download | null = null;
     if (this.active && jp) {
-      const dl = new Download(jp);
+      const dl = new Download(jp, cache);
       download = dl;
       this.downloads = this.downloads.then(() => dl.run());
     }

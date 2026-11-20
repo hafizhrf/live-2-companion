@@ -33,9 +33,23 @@ interface Config {
     muted: boolean;
     params: Record<string, unknown>;
   };
-  idle: { enabled: boolean; minMinutes: number; maxMinutes: number; greetOnStart: boolean };
+  idle: {
+    enabled: boolean;
+    minMinutes: number;
+    maxMinutes: number;
+    greetOnStart: boolean;
+    greetSource: RemarkSource;
+    chatterSource: RemarkSource;
+  };
   palette: { position: "top" | "bottom" };
 }
+
+type RemarkSource = "ready" | "ai" | "aiScreen";
+const REMARK_SOURCES = [
+  { value: "ready", label: "Ready-made lines (free)" },
+  { value: "ai", label: "AI, no screenshot" },
+  { value: "aiScreen", label: "AI with a screenshot (costs most)" },
+];
 
 interface SettingsView {
   config: Config;
@@ -140,11 +154,27 @@ const SECTIONS: Section[] = [
         set: (v) => ({ idle: { greetOnStart: v } }),
       },
       {
+        kind: "choice",
+        label: "Greeting written by",
+        desc: "Ready-made lines cost nothing and their voice is cached; AI ones use your Claude limits.",
+        options: REMARK_SOURCES,
+        get: (c) => c.idle.greetSource,
+        set: (v) => ({ idle: { greetSource: v } }),
+      },
+      {
         kind: "toggle",
         label: "Idle chatter",
         desc: "Now and then she says something on her own while you are at the PC.",
         get: (c) => c.idle.enabled,
         set: (v) => ({ idle: { enabled: v } }),
+      },
+      {
+        kind: "choice",
+        label: "Chatter written by",
+        desc: "Ready-made lines fit the time and the app you are in. AI with a screenshot lets her react to your screen, and costs the most.",
+        options: REMARK_SOURCES,
+        get: (c) => c.idle.chatterSource,
+        set: (v) => ({ idle: { chatterSource: v } }),
       },
       {
         kind: "number",

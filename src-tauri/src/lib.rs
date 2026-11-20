@@ -146,6 +146,7 @@ async fn tts_stream(
     id: u64,
     text: String,
     channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+    cache: Option<bool>,
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     tauri::async_runtime::spawn_blocking(move || {
@@ -153,7 +154,12 @@ async fn tts_stream(
             id >= TTS_CANCEL_BELOW.load(Ordering::SeqCst)
                 && channel.send(tauri::ipc::InvokeResponseBody::Raw(bytes.to_vec())).is_ok()
         };
-        app.state::<Tts>().synthesize(&app, &text, &mut on_chunk)
+        // Ready-made lines (fixed text) are kept on disk after their first synthesis.
+        if cache == Some(true) {
+            app.state::<Tts>().synthesize_cached(&app, &text, &mut on_chunk)
+        } else {
+            app.state::<Tts>().synthesize(&app, &text, &mut on_chunk)
+        }
     })
     .await
     .map_err(|e| e.to_string())?

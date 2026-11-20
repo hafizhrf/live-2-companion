@@ -171,6 +171,61 @@ export const LINES = {
   ],
 } satisfies Record<string, Say[]>;
 
+/** Ready-made idle chatter, by the kind of app in front (idle.rs `app_kind`). */
+export const CHATTER = {
+  coding: [
+    { en: "So many lines of code… you're amazing, you know.", jp: "こんなにたくさんのコード…すごいですね。" },
+    { en: "If a bug bites, Tail says he'll bite it back!", jp: "バグに噛まれたら、尻尾さんが噛み返すって言ってます！" },
+    { en: "Don't forget to save your work, okay?", jp: "ちゃんと保存してくださいね？" },
+    { en: "*watches the screen quietly* I don't understand it, but it looks important…", jp: "よく分からないけど、大事そうですね…" },
+  ],
+  browser: [
+    { en: "Finding anything interesting out there?", jp: "何か面白いもの、見つかりましたか？" },
+    { en: "So many tabs… are they all important?", jp: "タブがいっぱい…全部大事なんですか？" },
+    { en: "*peeks at the screen* Ooh, what's that?", jp: "あっ、それは何ですか？" },
+  ],
+  video: [
+    { en: "Is it a good one? I'll watch quietly with you.", jp: "面白いですか？私も静かに一緒に見ますね。" },
+    { en: "*hugs her tail* N-nothing scary in this one, right…?", jp: "こ、怖いのは出てきませんよね…？" },
+  ],
+  music: [
+    { en: "This song is nice… Tail is swaying along.", jp: "いい曲ですね…尻尾さんも揺れてます。" },
+    { en: "Music makes everything a little less scary.", jp: "音楽があると、ちょっとだけ怖くなくなります。" },
+  ],
+  chat: [
+    { en: "Talking with friends? That's nice.", jp: "お友達とお話ですか？いいですね。" },
+    { en: "Say hi to them from me… if that's okay.", jp: "よかったら、私からもよろしくって伝えてください。" },
+  ],
+  work: [
+    { en: "You're working so hard… I'm cheering for you!", jp: "すごく頑張ってますね…応援してます！" },
+    { en: "One step at a time. You've got this.", jp: "一歩ずつで大丈夫です。あなたならできます。" },
+  ],
+  other: [
+    { en: "I'm right here if you need me.", jp: "何かあったら、ここにいますからね。" },
+    { en: "*hums softly* …Oh! Was I being too loud?", jp: "あっ！うるさかったですか？" },
+  ],
+  care: [
+    { en: "Have you had some water lately?", jp: "最近、お水飲みましたか？" },
+    { en: "Rest your eyes for a moment, okay? Look at something far away.", jp: "少し目を休めてくださいね。遠くを見てみてください。" },
+    { en: "Let's stretch a little! Arms up~", jp: "ちょっとストレッチしましょう！腕を上に〜" },
+    { en: "How about a tiny break? I'll keep watch.", jp: "少し休憩しませんか？私が見張ってますから。" },
+  ],
+  lateNight: [
+    { en: "It's getting really late… just a little more, then sleep?", jp: "もうすごく遅いですよ…あと少ししたら寝ませんか？" },
+    { en: "Even the spirits are asleep now… *yawns*", jp: "幽霊さんたちももう寝てますよ…ふぁぁ" },
+  ],
+} satisfies Record<string, Say[]>;
+
+export type AppKind = keyof typeof CHATTER;
+
+/** A ready-made remark: late at night a sleepy one, otherwise about the app in front or care. */
+export function chatterLines(kind: string, date = new Date()): Say[] {
+  const h = date.getHours();
+  if (h >= 23 || h < 5) return CHATTER.lateNight;
+  const own = CHATTER[(kind in CHATTER ? kind : "other") as AppKind];
+  return Math.random() < 0.6 ? own : CHATTER.care;
+}
+
 /** A local start-up greeting (when Claude is not ready): time of day and how long they were away. */
 export function greetingLines(awaySecs: number | null, date = new Date()): Say[] {
   if (awaySecs === null) return LINES.greetFirst;

@@ -267,10 +267,27 @@ pub struct PaletteCfg {
 }
 
 /// Idle chatter: a short spontaneous line now and then (see idle.rs).
+/// Who writes her own remarks (greeting, idle chatter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemarkSource {
+    /// Local lines picked by time of day / time away / the app in front. No tokens.
+    #[default]
+    Ready,
+    /// Claude (fast model), from the time and the active window's title.
+    Ai,
+    /// Claude with a small screenshot of the screen. Costs the most.
+    AiScreen,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct IdleCfg {
     pub enabled: bool,
+    /// Where the start-up greeting comes from.
+    pub greet_source: RemarkSource,
+    /// Where idle chatter comes from.
+    pub chatter_source: RemarkSource,
     /// Quiet time before a remark, randomized between these (minutes).
     pub min_minutes: u64,
     pub max_minutes: u64,
@@ -283,7 +300,15 @@ pub struct IdleCfg {
 
 impl Default for IdleCfg {
     fn default() -> Self {
-        Self { enabled: true, min_minutes: 5, max_minutes: 5, greet_on_start: true, last_seen: None }
+        Self {
+            enabled: true,
+            greet_source: RemarkSource::Ready,
+            chatter_source: RemarkSource::Ready,
+            min_minutes: 5,
+            max_minutes: 5,
+            greet_on_start: true,
+            last_seen: None,
+        }
     }
 }
 

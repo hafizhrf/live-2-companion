@@ -21,6 +21,8 @@ import {
   PatDetector,
   TapStreak,
   greetingLines,
+  chatterLines,
+  CHATTER,
   pick,
   startSleepiness,
 } from "./easter";
@@ -294,18 +296,18 @@ async function boot(): Promise<void> {
   const eggSay = (lines: Say[], mood?: Mood) => {
     if (eggBusy()) return;
     if (mood) stage.playMood(mood, 7000);
-    voice.speak(pick(lines));
+    voice.speak(pick(lines), true); // ready-made: its voice is cached on disk
   };
 
   onSpin = () => {
     if (talking || eggBusy()) return;
     stage.dizzy();
-    voice.speak(pick(DIZZY_LINES));
+    voice.speak(pick(DIZZY_LINES), true);
   };
   const shaker = new ShakeDetector(() => {
     if (eggBusy()) return;
     stage.dizzy();
-    voice.speak(pick(LINES.shaken));
+    voice.speak(pick(LINES.shaken), true);
   });
   await getCurrentWindow().onMoved(({ payload }) => shaker.feed(payload.x));
   onStare = () => {
@@ -326,7 +328,7 @@ async function boot(): Promise<void> {
     if (pats.strokes === 0) return; // not a real stroke yet
     window.clearTimeout(patIdle);
     if (stroke && pats.strokes === 1) stage.patFace();
-    if (stroke && pats.strokes === PAT_SHY_AT && !eggBusy()) voice.speak(pick(LINES.patShy));
+    if (stroke && pats.strokes === PAT_SHY_AT && !eggBusy()) voice.speak(pick(LINES.patShy), true);
     if (stroke && pats.strokes === PAT_HIDE_AT) {
       pats.reset();
       eggSay(LINES.patHide, "scared"); // hides behind her pillow or flag
@@ -344,6 +346,11 @@ async function boot(): Promise<void> {
   await listen<{ awaySecs: number | null }>("easter:greet", ({ payload }) => {
     const lines = greetingLines(payload.awaySecs);
     eggSay(lines, lines === LINES.greetNight ? "sleepy" : "happy");
+  });
+  // Ready-made idle chatter (idle.chatterSource = ready): about the app in front, or care.
+  await listen<{ kind: string }>("easter:chatter", ({ payload }) => {
+    const lines = chatterLines(payload.kind);
+    eggSay(lines, lines === CHATTER.lateNight ? "sleepy" : undefined);
   });
   // Easter egg: sleepier the later it gets; nods off now and then deep in the night.
   startSleepiness({
