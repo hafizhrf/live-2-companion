@@ -4,8 +4,8 @@
 // - The outline is a plump oval (a superellipse, between an ellipse and a rounded box) around the
 //   text box, pushed in/out by two broad, slow waves, so the edge breathes gently and never quite
 //   repeats. Drawn as one smooth SVG path (Catmull-Rom → Bézier).
-// - Its size follows the bubble's box through a spring, so a new line makes it wobble like jelly;
-//   it swells in with a bounce when shown and shrinks away when hidden.
+// - Its size glides after the bubble's box (critically damped, no wobble); it swells in with a
+//   bounce when shown and shrinks away when hidden.
 // - Runs on requestAnimationFrame only while visible.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -124,8 +124,9 @@ export class CloudShape {
     const dt = Math.min((now - this.last) / 1000, 1 / 20);
     this.last = now;
     // Bouncy size (jelly), a springy swell in and a quicker shrink out.
-    step(this.w, this.target.w, 220, 22, dt);
-    step(this.h, this.target.h, 220, 22, dt);
+    // Size changes glide without overshoot (critically damped): no bounce between lines.
+    step(this.w, this.target.w, 220, 30, dt);
+    step(this.h, this.target.h, 220, 30, dt);
     if (this.leaving) step(this.grow, 0, 260, 30, dt);
     else step(this.grow, 1, 190, 17, dt);
 

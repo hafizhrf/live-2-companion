@@ -205,6 +205,10 @@ canvas#stage {
 
 .bubble.cloud .clip {
   position: relative; /* above the cloud */
+  /* A shorter line in a bubble kept at its earlier size sits in the middle. */
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .bubble.cloud.has-more:hover {

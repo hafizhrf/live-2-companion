@@ -304,10 +304,18 @@ export class Bubble {
       });
     });
 
-    this.positionBubble(); // its width follows the new line
+    // While the bubble is up it only ever grows: a shorter next line keeps the size (centred in
+    // it), so switching lines never makes the cloud shrink and swell again.
+    this.bubble.style.minWidth = "";
+    const naturalW = this.bubble.offsetWidth;
+    const width = wasShowing ? Math.max(naturalW, this.lockedWidth) : naturalW;
+    this.lockedWidth = width;
+    this.bubble.style.minWidth = `${width}px`;
+    this.positionBubble();
     this.clip.style.height = "auto";
-    const to = this.clip.offsetHeight;
-    // The cloud follows the new size (springs there), or swells in around the first line.
+    const naturalH = this.clip.offsetHeight;
+    const to = wasShowing ? Math.max(naturalH, from) : naturalH;
+    // The cloud follows the new size (glides there), or swells in around the first line.
     this.cloud.ui = this.ui;
     if (wasShowing) this.cloud.resize(this.bubble.offsetWidth, to);
     else this.cloud.show(this.bubble.offsetWidth, to);
@@ -316,7 +324,9 @@ export class Bubble {
       this.clip.style.height = `${from}px`;
       void this.clip.offsetHeight;
       this.clip.style.height = `${to}px`;
-      this.later(() => (this.clip.style.height = "auto"), HEIGHT_MS);
+      this.later(() => (this.clip.style.height = to === naturalH ? "auto" : `${to}px`), HEIGHT_MS);
+    } else if (to !== naturalH) {
+      this.clip.style.height = `${to}px`; // kept taller than this line needs
     }
 
     if (!wasShowing) {
@@ -373,6 +383,9 @@ export class Bubble {
     }
     this.liftPill();
   }
+
+  /** Width the bubble keeps while it is up (it only grows; see present). */
+  private lockedWidth = 0;
 
   /** Starts the cloud's exit once the words have faded (see hide). */
   private leaveTimer: number | undefined;
