@@ -71,6 +71,10 @@ pub struct View {
     pub status: &'static str,
     pub message: Option<String>,
     pub blocks: Vec<Block>,
+    /// Where the translated area is inside the overlay window, in physical px: [left, top,
+    /// width, height]. The OS may place or size the window a little differently than asked
+    /// (menu bar, Dock), so the page positions blocks from this, not from its own size.
+    pub area: Option<[f64; 4]>,
 }
 
 struct State {
@@ -95,8 +99,18 @@ pub fn hotkey(app: &AppHandle) -> Result<(), String> {
     let region = STATE.lock().unwrap().as_ref().map(|s| s.region);
     match region.filter(|_| is_open(app)) {
         Some(region) => {
-            let image = capture(app, region, true)?;
-            run(app, image, region);
+            // The overlay out of the way while the page is captured (newer macOS ignores
+            // "exclude from capture" for some capture APIs: it would see its own translation).
+            let overlay = app.get_webview_window(OVERLAY);
+            if let Some(w) = &overlay {
+                let _ = w.hide();
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            let image = capture(app, region, true);
+            if let Some(w) = &overlay {
+                let _ = w.show();
+            }
+            run(app, image?, region);
             Ok(())
         }
         None => crate::snip::start_translate(app),
@@ -151,28 +165,35 @@ fn monitor_at(px: i32, py: i32) -> Result<(xcap::Monitor, (i32, i32)), String> {
 pub fn run(app: &AppHandle, image: RgbaImage, region: Region) {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     *STATE.lock().unwrap() = Some(State { region, view: View { status: "loading", ..Default::default() } });
-    if let Err(e) = open_overlay(app, region) {
-        eprintln!("[translate] overlay: {e}");
+    let area = match open_overlay(app, region) {
+        Ok(area) => Some(area),
+        Err(e) => {
+            eprintln!("[translate] overlay: {e}");
+            None
+        }
+    };
+    if let Some(state) = STATE.lock().unwrap().as_mut() {
+        state.view.area = area;
     }
     emit(app);
     let app = app.clone();
     std::thread::spawn(move || {
-        let baseline = fingerprint(&image);
         let result = translate(&app, image);
         if GENERATION.load(Ordering::SeqCst) != generation {
             return; // closed or replaced meanwhile
         }
         let ok = result.is_ok();
         if let Some(state) = STATE.lock().unwrap().as_mut() {
+            let area = state.view.area;
             state.view = match result {
-                Ok(blocks) if blocks.is_empty() => View { status: "error", message: Some("No foreign text found here.".into()), blocks },
-                Ok(blocks) => View { status: "ready", message: None, blocks },
-                Err(e) => View { status: "error", message: Some(e), blocks: Vec::new() },
+                Ok(blocks) if blocks.is_empty() => View { status: "error", message: Some("No foreign text found here.".into()), blocks, area },
+                Ok(blocks) => View { status: "ready", message: None, blocks, area },
+                Err(e) => View { status: "error", message: Some(e), blocks: Vec::new(), area },
             };
         }
         emit(&app);
         if ok {
-            watch(&app, generation, region, baseline);
+            watch(&app, generation, region);
         }
     });
 }
@@ -311,11 +332,20 @@ fn parse_blocks(text: &str, iw: u32, ih: u32) -> Result<Vec<Block>, String> {
 
 // ---------------------------------------------------------------- overlay window
 
-fn open_overlay(app: &AppHandle, region: Region) -> Result<(), String> {
+/// Show the overlay over `region`; returns where the region is inside the window as placed.
+fn open_overlay(app: &AppHandle, region: Region) -> Result<[f64; 4], String> {
+    let area = |w: &tauri::WebviewWindow| -> [f64; 4] {
+        let pos = w.inner_position().map(|p| (p.x, p.y)).unwrap_or((region.x, region.y));
+        let area = [(region.x - pos.0) as f64, (region.y - pos.1) as f64, region.w as f64, region.h as f64];
+        if area[0] != 0.0 || area[1] != 0.0 {
+            eprintln!("[translate] window placed {pos:?}, area at {area:?} inside it");
+        }
+        area
+    };
     if let Some(w) = app.get_webview_window(OVERLAY) {
         let _ = w.set_position(PhysicalPosition::new(region.x, region.y));
         let _ = w.set_size(PhysicalSize::new(region.w, region.h));
-        return Ok(());
+        return Ok(area(&w));
     }
     let builder = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("translate.html".into()))
         .title("Translation")
@@ -337,7 +367,7 @@ fn open_overlay(app: &AppHandle, region: Region) -> Result<(), String> {
     let _ = overlay.show();
     window::raise_widget(app); // Huohuo stays above it
     let _ = app.global_shortcut().register(escape());
-    Ok(())
+    Ok(area(&overlay))
 }
 
 /// Keep the overlay out of screenshots (ours and everyone's), so re-capturing and the change
@@ -385,8 +415,12 @@ fn changed_share(a: &[u8], b: &[u8]) -> f64 {
 }
 
 /// While the translation shows: close it once the content underneath clearly changed (scroll,
-/// next page). Small changes (a cursor, Huohuo moving over a corner) don't count.
-fn watch(app: &AppHandle, generation: u64, region: Region, baseline: Vec<u8>) {
+/// next page). Small changes (a cursor, Huohuo moving over a corner) don't count. The baseline
+/// is taken with the translation already on screen, in case the capture includes the overlay.
+fn watch(app: &AppHandle, generation: u64, region: Region) {
+    std::thread::sleep(Duration::from_millis(700)); // let the blocks finish appearing
+    let Ok(first) = capture(app, region, false) else { return };
+    let baseline = fingerprint(&first);
     while GENERATION.load(Ordering::SeqCst) == generation {
         std::thread::sleep(Duration::from_millis(900));
         if GENERATION.load(Ordering::SeqCst) != generation {
@@ -435,3 +469,4 @@ mod tests {
         assert!(changed_share(&base, &fingerprint(&other)) > CHANGED_SHARE);
     }
 }
+

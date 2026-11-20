@@ -18,6 +18,8 @@ interface View {
   status: "loading" | "ready" | "error" | "";
   message: string | null;
   blocks: Block[];
+  /** The translated area inside this window, physical px: [left, top, width, height]. */
+  area: [number, number, number, number] | null;
 }
 
 const statusEl = document.getElementById("status") as HTMLElement;
@@ -50,12 +52,15 @@ function render(view: View): void {
     closeTimer = window.setTimeout(() => void invoke("translate_close"), 3500);
     return;
   }
+  // Blocks are placed in the translated area as the core measured it (CSS px), which may not be
+  // exactly this window (the OS can nudge or trim a window).
+  const dpr = window.devicePixelRatio || 1;
+  const [ax, ay, aw, ah] = view.area ? view.area.map((v) => v / dpr) : [0, 0, window.innerWidth, window.innerHeight];
   const W = window.innerWidth;
-  const H = window.innerHeight;
   view.blocks.forEach((b, i) => {
-    let w = b.w * W;
-    const h = b.h * H;
-    let x = b.x * W;
+    let w = b.w * aw;
+    const h = b.h * ah;
+    let x = ax + b.x * aw;
     // Vertical Japanese makes tall, narrow boxes: widen them so horizontal text fits.
     if (w < h * 0.75) {
       const wider = Math.min(h * 0.75, w * 2.4, W);
@@ -67,7 +72,7 @@ function render(view: View): void {
     el.textContent = b.translation;
     el.title = b.original;
     el.style.setProperty("--i", String(i));
-    Object.assign(el.style, { left: `${x}px`, top: `${b.y * H}px`, width: `${w}px`, height: `${h}px` });
+    Object.assign(el.style, { left: `${x}px`, top: `${ay + b.y * ah}px`, width: `${w}px`, height: `${h}px` });
     blocksEl.append(el);
     fit(el, Math.min(28, h * 0.6));
   });
