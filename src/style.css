@@ -150,26 +150,138 @@ canvas#stage {
   border-color: #27b8a6;
 }
 
+/* ---------------------------------------------------------------- cloud look (speech bubble) */
+
+/* The speech bubble is a soft gas cloud: no box, no tail; its shape is drawn by .gas behind the
+   text. As wide as the text needs (a short line gets a small cloud), up to --bubble-w. */
+.bubble.cloud {
+  --rim: rgba(80, 175, 158, 0.95);
+  width: max-content;
+  min-width: calc(120px * var(--ui));
+  max-width: var(--bubble-w);
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  /* Lifted by the cloud's bottom bulge (bubble.ts) so its lumps clear her head. */
+  bottom: calc(var(--anchor-bottom) + var(--cloud-below, 0px));
+}
+
+.bubble.cloud.show {
+  transition:
+    opacity 260ms ease,
+    transform 520ms var(--spring),
+    bottom 380ms var(--smooth),
+    visibility 0s;
+}
+
+.bubble.cloud::after {
+  content: none;
+}
+
+.bubble.cloud .content {
+  padding: 0.93em 1.29em 1em;
+}
+
+/* A short line sits in the middle of the (min-width) cloud; longer ones stay left-aligned. */
+.bubble.cloud .text {
+  width: fit-content;
+  margin: 0 auto;
+}
+
+.bubble.cloud .clip {
+  position: relative; /* above the cloud */
+}
+
+.bubble.cloud.has-more:hover {
+  --rim: #27b8a6;
+}
+
+/* White blobs melted together by the goo filter (blur + alpha threshold), so the outline keeps
+   flowing as they drift; then a soft mint rim and a shadow. Blobs are placed by bubble.ts
+   (--x/--y as fractions of this box, --s in px) and glide to their new place between lines. */
+.gas {
+  position: absolute;
+  inset: -4px;
+  filter: url(#goo) drop-shadow(0 0 1.2px var(--rim)) drop-shadow(0 8px 14px rgba(16, 64, 56, 0.2));
+  pointer-events: none;
+}
+
+.gas i {
+  position: absolute;
+  display: block;
+  background: #fff;
+  border-radius: 50%;
+  animation:
+    gas-grow 700ms var(--spring) var(--in, 0s) backwards,
+    gas-drift var(--t, 6s) ease-in-out var(--d, 0s) infinite alternate;
+}
+
+.gas .core {
+  inset: calc(6px * var(--ui)) calc(10px * var(--ui));
+  border-radius: calc(22px * var(--ui));
+  animation: gas-grow 520ms var(--spring) backwards;
+  transition: inset 380ms var(--smooth);
+}
+
+.gas .b {
+  width: var(--s);
+  height: var(--s);
+  left: calc(var(--x) * 100% - var(--s) / 2);
+  top: calc(var(--y) * 100% - var(--s) / 2);
+  transition:
+    left 380ms var(--smooth),
+    top 380ms var(--smooth),
+    width 380ms var(--smooth),
+    height 380ms var(--smooth);
+}
+
+@keyframes gas-drift {
+  from {
+    translate: 0 0;
+    scale: 1;
+  }
+  to {
+    translate: var(--dx, 5px) var(--dy, -4px);
+    scale: var(--k, 1.12);
+  }
+}
+
+@keyframes gas-grow {
+  from {
+    transform: scale(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gas i {
+    animation: none;
+  }
+}
+
 /* ---------------------------------------------------------------- status pill */
 
+/* Floating game-dialogue text: white letters with Huohuo's green outline, no box, gently bobbing. */
 .pill {
+  --stroke: #23977f;
   position: fixed;
   bottom: var(--anchor-bottom);
   /* Set by Bubble.positionPill(): centered over her head, clamped to the visible screen. */
   left: var(--pill-left, 50%);
   display: flex;
   align-items: center;
-  gap: 0.58em;
+  gap: 0.5em;
   max-width: var(--pill-max, calc(100% - 40px));
   box-sizing: border-box;
-  padding: 0.42em 1em 0.42em 0.83em;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #dfe5ea;
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14);
-  color: var(--teal);
-  font: 550 calc(12.5px * var(--ui))/1.2 "Fredoka Variable", "Fredoka", system-ui, sans-serif;
+  padding: 0.2em 0.3em;
+  color: #fff;
+  font: 700 calc(15px * var(--ui))/1.2 "Fredoka Variable", "Fredoka", system-ui, sans-serif;
+  letter-spacing: 0.03em;
   white-space: nowrap;
+  /* Outline drawn behind the fill (thick but crisp), plus a soft shadow for busy backgrounds. */
+  -webkit-text-stroke: calc(4.5px * var(--ui)) var(--stroke);
+  paint-order: stroke fill;
+  filter: drop-shadow(0 calc(2px * var(--ui)) calc(2.5px * var(--ui)) rgba(10, 40, 34, 0.35));
   pointer-events: none;
   opacity: 0;
   transform: translateY(calc(8px - var(--lift, 0px))) scale(0.9);
@@ -181,24 +293,104 @@ canvas#stage {
 .pill.show {
   opacity: 1;
   transform: translateY(calc(0px - var(--lift, 0px))) scale(1);
+  animation: pill-float 2.6s ease-in-out infinite alternate;
+}
+
+@keyframes pill-float {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 calc(-3px * var(--ui));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill.show,
+  .pill.show #pill-text .ch {
+    animation: none;
+  }
 }
 
 #pill-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
+  padding: 0.12em 0.18em;
+}
+
+/* Letter by letter: each pops in with a little spring, then they ripple like a wave; on the way
+   out each floats up and fades. Delays come from --i (the letter's index, set in bubble.ts). */
+#pill-text .ch {
+  display: inline-block;
+  white-space: pre;
+}
+
+.pill.show #pill-text .ch {
+  animation:
+    ch-in 460ms var(--spring) calc(var(--i) * 32ms) backwards,
+    ch-wave 1.7s ease-in-out calc(480ms + var(--i) * 85ms) infinite;
+}
+
+.pill.show.leaving #pill-text .ch {
+  animation: ch-out 260ms cubic-bezier(0.4, 0, 1, 1) calc(var(--i) * 18ms) forwards;
+}
+
+@keyframes ch-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.7em) scale(0.3) rotate(-14deg);
+  }
+}
+
+@keyframes ch-wave {
+  0%,
+  55%,
+  100% {
+    transform: translateY(0);
+  }
+  27% {
+    transform: translateY(-0.2em);
+  }
+}
+
+@keyframes ch-out {
+  to {
+    opacity: 0;
+    transform: translateY(-0.55em) scale(0.6) rotate(8deg);
+  }
+}
+
+/* The dots pop in first and fade out first. */
+.pill .dots {
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    opacity 180ms ease,
+    transform 360ms var(--spring);
+}
+
+.pill.show .dots {
+  opacity: 1;
+  transform: none;
+}
+
+.pill.show.leaving .dots {
+  opacity: 0;
+  transform: scale(0.6);
+  transition-duration: 140ms;
 }
 
 .dots {
   display: flex;
-  gap: 0.25em;
+  gap: 0.3em;
+  margin-top: 0.22em; /* centred on the letters, not on the outline box */
 }
 
 .dots i {
-  width: 0.42em;
-  height: 0.42em;
+  width: 0.4em;
+  height: 0.4em;
   border-radius: 50%;
-  background: var(--teal);
+  background: #fff;
+  box-shadow: 0 0 0 calc(2.2px * var(--ui)) var(--stroke);
   animation: bob 1.1s ease-in-out infinite;
 }
 

@@ -1,6 +1,7 @@
 // Speech bubble above Huohuo's head + a small status pill.
 //
-// - Anchored to the top of her head (from Stage.headTop) and grows upwards; the tail points at her.
+// - Anchored to the top of her head (from Stage.headTop) and grows upwards: a soft white gas cloud
+//   (blobs melted by an SVG goo filter) whose outline keeps drifting, as wide as its text.
 // - Fluid motion: springy pop-in from the tail, words fade in one by one at a speaking pace, the
 //   bubble's height glides between lines, and the status pill floats above the bubble.
 // - When an answer has more (markdown detail, an error, denied tools) the bubble offers
@@ -18,6 +19,10 @@ const SWAP_MS = 140;
 const HEIGHT_MS = 380;
 /** Gap kept between the bubble and the edge of the screen/window (CSS px). */
 const EDGE_MARGIN = 10;
+/** Floating status text: longest label (letters are animated, not ellipsized) and its exit timing. */
+const PILL_MAX_CHARS = 32;
+const PILL_OUT_MS = 260; // one letter's exit (style.css: ch-out)
+const PILL_OUT_STAGGER_MS = 18; // delay between letters (style.css: --i × 18ms)
 
 export interface Anchor {
   x: number;
@@ -54,6 +59,7 @@ export class Bubble {
   onShowChange: (shown: boolean) => void = () => {};
   private readonly clip: HTMLElement;
   private readonly text: HTMLElement;
+  private readonly gas: HTMLElement;
 
   constructor(
     private readonly bubble: HTMLElement,
@@ -63,6 +69,7 @@ export class Bubble {
   ) {
     this.clip = bubble.querySelector(".clip") as HTMLElement;
     this.text = bubble.querySelector(".text") as HTMLElement;
+    this.gas = bubble.querySelector(".gas") as HTMLElement;
     bubble.addEventListener("click", () => {
       if (!bubble.classList.contains("has-more")) return;
       onDetails();
@@ -83,12 +90,7 @@ export class Bubble {
     const visLeft = Math.max(0, span.left) + EDGE_MARGIN;
     const visRight = Math.min(window.innerWidth, span.left + span.width) - EDGE_MARGIN;
     const w = Math.max(Math.min(340 * ui, visRight - visLeft), 120);
-    const left = Math.min(Math.max(anchor.x - w / 2, visLeft), visRight - w);
-
-    // The tail points at her head but stays on the straight part of the bottom edge, clear of
-    // the rounded corners (radius 1.2em of a 13.5px font, plus half the tail's width).
-    const inset = (13.5 * 1.2 + 13.5 * 0.52 + 4) * ui;
-    const tailX = Math.min(Math.max(anchor.x - left, inset), w - inset);
+    this.ui = ui;
 
     const css = document.documentElement.style;
     css.setProperty("--ui", ui.toFixed(3));
@@ -96,11 +98,71 @@ export class Bubble {
     this.visible = { left: visLeft, right: visRight, x: anchor.x };
     css.setProperty("--pill-max", `${Math.max(visRight - visLeft, 80)}px`);
     this.positionPill();
-    css.setProperty("--bubble-left", `${left}px`);
     css.setProperty("--bubble-w", `${w}px`);
-    css.setProperty("--tail-x", `${tailX}px`);
     css.setProperty("--bubble-max-h", `${Math.max(anchor.y - 30, 80)}px`);
+    this.positionBubble();
   }
+
+  private ui = 1;
+
+  /**
+   * Center the bubble over her head using its real width (the cloud is only as wide as its
+   * text), keeping all of it on the visible part of the screen. It pops out of her head.
+   */
+  private positionBubble(): void {
+    const { left: visLeft, right: visRight, x } = this.visible;
+    const w = this.bubble.offsetWidth;
+    const left = Math.min(Math.max(x - w / 2, visLeft), Math.max(visRight - w, visLeft));
+    const css = document.documentElement.style;
+    css.setProperty("--bubble-left", `${left}px`);
+    css.setProperty("--tail-x", `${Math.min(Math.max(x - left, 0), w)}px`);
+  }
+
+  /**
+   * Lay out the cloud's blobs for a w × h bubble. `fresh` (the bubble is appearing) rebuilds them
+   * so they puff out one by one; otherwise the existing blobs glide to their new place.
+   */
+  private shapeCloud(w: number, h: number, fresh: boolean): void {
+    if (fresh) {
+      const core = document.createElement("i");
+      core.className = "core";
+      this.gas.replaceChildren(core);
+    }
+    const old = [...this.gas.querySelectorAll<HTMLElement>(".b")];
+    const blobs = cloudBlobs(w, h, this.ui);
+    // The gas layer sits 4 px outside the bubble on every side (style.css: .gas inset).
+    const gw = w + 8;
+    const gh = h + 8;
+    blobs.forEach((b, n) => {
+      let el = old[n];
+      if (!el) {
+        el = document.createElement("i");
+        el.className = "b";
+        el.style.setProperty("--in", fresh ? `${(n * 0.04).toFixed(2)}s` : "0s");
+        this.gas.append(el);
+      }
+      const set = (k: string, v: string) => el.style.setProperty(k, v);
+      set("--x", ((b.x + 4) / gw).toFixed(4));
+      set("--y", ((b.y + 4) / gh).toFixed(4));
+      set("--s", `${b.s.toFixed(1)}px`);
+      set("--t", `${b.t.toFixed(2)}s`);
+      set("--d", `${b.delay.toFixed(2)}s`);
+      set("--dx", `${b.dx.toFixed(1)}px`);
+      set("--dy", `${b.dy.toFixed(1)}px`);
+      set("--k", b.k.toFixed(3));
+    });
+    old.slice(blobs.length).forEach((el) => el.remove());
+
+    // How far the lumps (at their biggest) bulge past the text box: the bubble is lifted by the
+    // bottom bulge so the cloud clears her head, and the status text by the top one.
+    const reach = (b: Blob) => (b.s * b.k) / 2 + Math.abs(b.dy);
+    const below = Math.max(0, ...blobs.map((b) => b.y + reach(b) - h)) * 0.85; // the goo trims edges
+    this.cloudAbove = Math.max(0, ...blobs.map((b) => reach(b) - b.y)) * 0.85;
+    this.bubble.style.setProperty("--cloud-below", `${below.toFixed(1)}px`);
+  }
+
+  /** How far the cloud bulges above its text box (px), for lifting the status text. */
+  private cloudAbove = 0;
 
   /**
    * Where the screen's work area is relative to the window (window CSS px), from the window's
@@ -165,13 +227,49 @@ export class Bubble {
     document.documentElement.style.setProperty("--pill-left", `${pillLeft}px`);
   }
 
+  /** The label on screen (null = hidden), and the timer of a running exit. */
+  private pillLabel: string | null = null;
+  private pillTimer: number | undefined;
+
+  /**
+   * Show / swap / hide the floating status text. Letters come in one by one, wave while it is
+   * up, and leave one by one; a new label waits until the old letters have left.
+   */
   private updatePill(): void {
-    const label = this.brainLabel ?? (this.voiceBusy ? "Thinking" : null);
-    if (label) {
-      this.pillText.textContent = label;
-      this.positionPill();
+    let label = this.brainLabel ?? (this.voiceBusy ? "Thinking" : null);
+    if (label && label.length > PILL_MAX_CHARS) label = `${label.slice(0, PILL_MAX_CHARS - 1)}…`;
+    if (label === this.pillLabel) return;
+    const leaving = this.pillLabel !== null;
+    const outMs = PILL_OUT_MS + (this.pillLabel?.length ?? 0) * PILL_OUT_STAGGER_MS;
+    this.pillLabel = label;
+    window.clearTimeout(this.pillTimer);
+
+    if (label === null) {
+      this.pill.classList.add("leaving");
+      this.pillTimer = window.setTimeout(() => this.pill.classList.remove("show", "leaving"), outMs);
+      return;
     }
-    this.pill.classList.toggle("show", label !== null);
+    const enter = () => {
+      this.pill.classList.remove("leaving", "show");
+      this.pillText.replaceChildren(
+        ...[...label].map((ch, i) => {
+          const span = document.createElement("span");
+          span.className = "ch";
+          span.textContent = ch === " " ? " " : ch; // an inline-block space would collapse
+          span.style.setProperty("--i", String(i));
+          return span;
+        }),
+      );
+      this.positionPill();
+      void this.pill.offsetWidth; // restart the letters' entrance
+      this.pill.classList.add("show");
+    };
+    if (leaving && this.pill.classList.contains("show")) {
+      this.pill.classList.add("leaving");
+      this.pillTimer = window.setTimeout(enter, outMs);
+    } else {
+      enter();
+    }
   }
 
   clear(): void {
@@ -241,8 +339,10 @@ export class Bubble {
       });
     });
 
+    this.positionBubble(); // its width follows the new line
     this.clip.style.height = "auto";
     const to = this.clip.offsetHeight;
+    this.shapeCloud(this.bubble.offsetWidth, to, !wasShowing);
     if (wasShowing && from !== to) {
       this.clip.style.height = `${from}px`;
       void this.clip.offsetHeight;
@@ -293,7 +393,8 @@ export class Bubble {
 
   /** Float the status pill above the bubble while it is visible. */
   private liftPill(): void {
-    const lift = this.showing ? this.bubble.offsetHeight + 12 : 0;
+    const below = parseFloat(this.bubble.style.getPropertyValue("--cloud-below")) || 0;
+    const lift = this.showing ? this.bubble.offsetHeight + below + this.cloudAbove + 8 : 0;
     this.pill.style.setProperty("--lift", `${lift}px`);
   }
 
@@ -303,6 +404,47 @@ export class Bubble {
     const r = this.bubble.getBoundingClientRect();
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom + 8;
   }
+}
+
+interface Blob {
+  x: number;
+  y: number;
+  s: number;
+  t: number;
+  delay: number;
+  dx: number;
+  dy: number;
+  k: number;
+}
+
+/**
+ * Blobs of a w × h cloud (px, relative to the bubble): big lumps overlapping closely along the
+ * top edge, a row between them along the bottom, and round ends. Lump size follows the text box
+ * height (capped), so short and long lines alike get a round, smooth outline with gentle waves.
+ */
+function cloudBlobs(w: number, h: number, ui: number): Blob[] {
+  const d = Math.min(Math.max(h * 1.4, 64 * ui), 110 * ui);
+  const r = (n: number, k: number) => (Math.sin(n * 12.9898 + k * 78.233) * 43758.5453) % 1; // stable pseudo-random
+  const span = w * 0.8;
+  const nTop = Math.max(2, Math.round(span / (d * 0.42)) + 1);
+  const nBottom = Math.max(1, nTop - 1);
+  const blobs: { x: number; y: number; s: number }[] = [];
+  for (let i = 0; i < nTop; i++) {
+    blobs.push({ x: w * 0.1 + (i * span) / (nTop - 1), y: h * (0.16 + r(i, 7) * 0.04), s: d * (0.92 + Math.abs(r(i, 1)) * 0.2) });
+  }
+  for (let i = 0; i < nBottom; i++) {
+    const x = nBottom === 1 ? w / 2 : w * 0.15 + (i * w * 0.7) / (nBottom - 1);
+    blobs.push({ x, y: h * (0.84 + r(i, 8) * 0.04), s: d * (0.9 + Math.abs(r(i, 2)) * 0.16) });
+  }
+  blobs.push({ x: w * 0.06, y: h / 2, s: d * 0.95 }, { x: w * 0.94, y: h / 2, s: d * 0.95 });
+  return blobs.map((b, i) => ({
+    ...b,
+    t: 4 + Math.abs(r(i, 2)) * 3, // breathing period (s)
+    delay: -Math.abs(r(i, 3)) * 6,
+    dx: r(i, 4) * d * 0.08,
+    dy: r(i, 5) * h * 0.12,
+    k: 1 + r(i, 6) * 0.08,
+  }));
 }
 
 /**
