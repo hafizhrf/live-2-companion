@@ -72,6 +72,10 @@ pub async fn settings_update(app: AppHandle, patch: Value) -> Result<SettingsVie
     }) {
         app.state::<Brain>().restart_for_new_settings(&app);
     }
+    if before.brain.language != after.brain.language {
+        // The language rule lives in the system prompt: a fresh session picks it up.
+        app.state::<Brain>().start_fresh_session(&app);
+    }
     if changed(|c| {
         let t = &c.tts;
         json!([t.enabled, t.engine_dir, t.python, t.port, t.engine_config, t.ref_audio, t.ref_text, t.ref_lang])

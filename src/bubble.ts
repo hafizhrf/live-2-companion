@@ -2,7 +2,7 @@
 //
 // - Anchored to the top of her head (from Stage.headTop) and grows upwards: one soft white puddle
 //   with a slowly rippling edge (cloud.ts), as wide as its text.
-// - Fluid motion: springy pop-in from the tail, words fade in one by one at a speaking pace, the
+// - Fluid motion: springy pop-in from the tail, letters pop in one by one (like the status text), the
 //   bubble's height glides between lines, and the status pill floats above the bubble.
 // - When an answer has more (markdown detail, an error, denied tools) the bubble offers
 //   "Details ›" and becomes clickable (the widget's hit-test then lets clicks through to it).
@@ -10,8 +10,11 @@
 import type { BrainStatus, Say } from "./brain";
 import { CloudShape } from "./cloud";
 
-const WORD_MS = 30; // per character of a word while revealing
-const WORD_GAP_MS = 45;
+/** Letters pop in one by one like the status text (style.css: ch-in): this far apart… */
+const LETTER_MS = 28;
+/** …but a long line is fully there within this long. */
+const REVEAL_MAX_MS = 1600;
+const LETTER_IN_MS = 460;
 const HOLD_MIN_MS = 2200;
 const HOLD_MAX_MS = 8000;
 const HOLD_PER_CHAR_MS = 38;
@@ -172,13 +175,29 @@ export class Bubble {
     this.updatePill();
   }
 
-  /** Voice input (listen.rs): "Listening…" while the key is held, then "Transcribing…". */
-  ear(label: string | null): void {
+  /**
+   * Voice input (listen.rs): "Listening…" while the key is held, then "Transcribing…".
+   * `count` (e.g. "34%") sits after the label and changes in place: only its digits update,
+   * the label's letters stay put.
+   */
+  ear(label: string | null, count: string | null = null): void {
     this.earLabel = label;
+    this.earCount = label ? count : null;
     this.updatePill();
   }
 
   private earLabel: string | null = null;
+  private earCount: string | null = null;
+  private pillCount: HTMLElement | null = null;
+
+  /** Update the number after the label without touching the letters. */
+  private setPillCount(count: string | null): void {
+    if (!this.pillCount) return;
+    const text = count ? ` ${count}` : "";
+    if (this.pillCount.textContent === text) return;
+    this.pillCount.textContent = text;
+    this.positionPill(); // the width changed
+  }
 
   /** The voice for the next line is not ready yet: keep showing that she is busy. */
   voiceLoading(on: boolean): void {
@@ -211,7 +230,11 @@ export class Bubble {
   private updatePill(): void {
     let label = this.earLabel ?? this.brainLabel ?? (this.voiceBusy ? "Thinking" : null);
     if (label && label.length > PILL_MAX_CHARS) label = `${label.slice(0, PILL_MAX_CHARS - 1)}…`;
-    if (label === this.pillLabel) return;
+    const count = this.earLabel !== null ? this.earCount : null;
+    if (label === this.pillLabel) {
+      this.setPillCount(count);
+      return;
+    }
     const leaving = this.pillLabel !== null;
     const outMs = PILL_OUT_MS + (this.pillLabel?.length ?? 0) * PILL_OUT_STAGGER_MS;
     this.pillLabel = label;
@@ -233,6 +256,12 @@ export class Bubble {
           return span;
         }),
       );
+      this.pillCount = document.createElement("span");
+      this.pillCount.className = "count";
+      this.pillCount.style.setProperty("--i", String(label.length));
+      this.pillText.append(this.pillCount);
+      // The latest number (it may have changed while the old label was leaving).
+      this.setPillCount(this.earLabel !== null ? this.earCount : null);
       this.positionPill();
       void this.pill.offsetWidth; // restart the letters' entrance
       this.pill.classList.add("show");
@@ -289,11 +318,12 @@ export class Bubble {
     this.currentVoiced = voicedMs !== undefined;
     const from = wasShowing ? this.clip.offsetHeight : 0;
 
-    // Build the words (invisible) so the final height is known before revealing them.
-    this.text.classList.remove("swap");
+    // Build the letters (invisible) so the final height is known before revealing them. Words
+    // stay unbreakable boxes, so lines still wrap between words.
+    this.text.classList.remove("swap", "on");
     this.bubble.classList.remove("has-more");
     this.text.replaceChildren();
-    const words: HTMLElement[] = [];
+    const letters: HTMLElement[] = [];
     // *Roleplay actions* read as narration: italic, softer, without the asterisks.
     line.split(/(\*[^*]+\*)/).forEach((segment) => {
       const act = /^\*[^*]+\*$/.test(segment);
@@ -304,11 +334,16 @@ export class Bubble {
           this.text.append(part);
           return;
         }
-        const span = document.createElement("span");
-        span.className = act ? "w act" : "w";
-        span.textContent = part;
-        words.push(span);
-        this.text.append(span);
+        const word = document.createElement("span");
+        word.className = act ? "w act" : "w";
+        for (const ch of part) {
+          const letter = document.createElement("span");
+          letter.className = "c";
+          letter.textContent = ch;
+          letters.push(letter);
+          word.append(letter);
+        }
+        this.text.append(word);
       });
     });
 
@@ -345,16 +380,14 @@ export class Bubble {
       this.onShowChange(true);
     }
 
-    // Reveal word by word: at a speaking pace, or spread over the voice line while it plays.
-    const start = wasShowing ? 60 : 160;
-    const cost = (w: HTMLElement) => WORD_GAP_MS + w.textContent!.length * WORD_MS;
-    const natural = words.reduce((sum, w) => sum + cost(w), 0);
-    const pace = voicedMs !== undefined && natural > 0 ? (voicedMs * 0.85) / natural : 1;
-    let t = start;
-    words.forEach((word) => {
-      this.later(() => word.classList.add("on"), t);
-      t += cost(word) * pace;
-    });
+    // Reveal letter by letter, like the status text: one class starts it, each letter's delay
+    // staggers it (style.css: .text.on .c). Quick, and not stretched over the voice.
+    const start = wasShowing ? 40 : 140;
+    const step = letters.length > 0 ? Math.min(LETTER_MS, REVEAL_MAX_MS / letters.length) : 0;
+    letters.forEach((letter, i) => letter.style.setProperty("--d", `${Math.round(start + i * step)}ms`));
+    void this.text.offsetWidth; // restart the entrance
+    this.text.classList.add("on");
+    const t = start + letters.length * step + LETTER_IN_MS * 0.5;
 
     this.revealEnd = performance.now() + t;
     const isLast = this.queue.length === 0;

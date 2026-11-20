@@ -8,7 +8,7 @@
 //!   `brain:entry`, `brain:say`, `brain:mood`, `brain:motion`, `brain:status`,
 //!   `brain:attachment`, `brain:reset`.
 
-use crate::config::{BrainCfg, BrainMode, ConfigState, PermissionProfile};
+use crate::config::{BrainCfg, BrainMode, ConfigState, Language, PermissionProfile};
 use crate::hibernate::Service;
 use crate::protocol::{Parser, Piece};
 use crate::{screen, window};
@@ -373,6 +373,24 @@ impl Brain {
         self.send_turn(app, text, false, "chat", None)
     }
 
+    /// What the user wrote last in this session (hidden prompts are not entries).
+    pub fn last_user_text(&self) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.entries.iter().rev().find(|e| matches!(e.role, Role::User) && !e.text.trim().is_empty()).map(|e| e.text.clone())
+    }
+
+    /// The conversation language changed: the next message starts a fresh session (the rule
+    /// is part of the system prompt, which a resumed session keeps). Memory carries over.
+    pub(crate) fn start_fresh_session(&self, app: &AppHandle) {
+        let session = app.state::<ConfigState>().snapshot().brain.session_id.filter(|s| !s.is_empty());
+        if let (Some(session), Ok(data), Ok(home)) = (session, app.path().app_data_dir(), app.path().home_dir()) {
+            let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or(home.join(".claude"));
+            crate::memory::import_once(&data, &claude_home, &session);
+        }
+        app.state::<ConfigState>().update(|c| c.brain.session_id = None);
+        self.restart_for_new_settings(app);
+    }
+
     /// Answer a fast-path command locally: it shows up in the history like any answer.
     fn local_reply(&self, app: &AppHandle, text: String, cmd: crate::system::Command) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
@@ -390,9 +408,15 @@ impl Brain {
         let _ = app.emit("brain:entry", &user);
         let _ = app.emit("brain:entry", &answer);
 
+        // Her reply in the user's language (Auto: the language of this very command).
+        let indonesian = match app.state::<ConfigState>().snapshot().brain.language {
+            Language::Id => true,
+            Language::En => false,
+            Language::Auto => crate::memory::detect_lang(&text) == "id",
+        };
         let app = app.clone();
         std::thread::spawn(move || {
-            let (en, jp, mood) = crate::system::run_command(cmd);
+            let (en, jp, mood) = crate::system::run_command(cmd, indonesian);
             let brain = app.state::<Brain>();
             let mut inner = brain.inner.lock().unwrap();
             let Some(entry) = inner.entries.iter_mut().rev().find(|e| e.id == answer_id) else { return };
@@ -1179,6 +1203,49 @@ pub(crate) fn claude_command(app: &AppHandle) -> Result<(Command, PathBuf), Stri
     Ok((cmd, exe))
 }
 
+/// The conversation-language rule, added after the persona (also a user's own `persona.md`).
+/// Only the subtitle and the detail change; `JP:` stays her Japanese voice.
+fn language_rule(language: Language) -> String {
+    const SUBTITLE: &str = "- The tag stays `EN:`: it is simply the subtitle line the user reads.\n\
+         - Roleplay actions in asterisks are in Indonesian too, never English: *memiringkan kepala*, \
+         *pipinya memerah*, *sembunyi di balik ekor* (not *tilts my head*, *blushes*).\n\
+         - Everything under `@detail` is in that language too (code, commands, paths and names stay as they are).\n\
+         - `JP:` lines do not change: always natural Japanese with the same meaning, for your voice.\n\
+         - Your Indonesian sounds like you: warm, casual-polite, aku / kamu, a little shy (\"A-anu…\", \"m-maaf…\").\n";
+    let lead = match language {
+        Language::En => return String::new(),
+        Language::Id => {
+            "The user chose Bahasa Indonesia. This replaces \"All text the user reads is English\" \
+             above: every `EN:` line is natural Indonesian, also for the app's own prompts \
+             (greeting, idle chatter)."
+        }
+        Language::Auto => {
+            "Answer in the language of the user's latest message: Indonesian when they write \
+             Indonesian (also casual or mixed with English: \"gimana\", \"dong\", \"udah\"), \
+             otherwise English. This replaces \"All text the user reads is English\" above. For the \
+             app's own prompts (greeting, idle chatter: \"the user did not write this\"), use the \
+             language the user wrote in last (see \"The last things said\" below), or English if \
+             unclear. When you answer in Indonesian:"
+        }
+    };
+    format!("\n\n# Language\n\n{lead}\n{SUBTITLE}")
+}
+
+/// The language her subtitles are in right now: "en" or "id". Auto follows the user's latest
+/// message (this session, else the memory archive), English when there is none.
+pub fn subtitle_language(app: &AppHandle) -> &'static str {
+    match app.state::<ConfigState>().snapshot().brain.language {
+        Language::En => "en",
+        Language::Id => "id",
+        Language::Auto => {
+            let last = app.state::<Brain>().last_user_text().or_else(|| {
+                app.path().app_data_dir().ok().and_then(|d| crate::memory::last_user_text(&d))
+            });
+            last.map_or("en", |t| crate::memory::detect_lang(&t))
+        }
+    }
+}
+
 /// Persona + memory brief, and the MCP bridge config.
 fn prepare_files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let paths = app.path();
@@ -1192,7 +1259,8 @@ fn prepare_files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let user_persona = config_dir.join("persona.md");
     let base = std::fs::read_to_string(&user_persona).unwrap_or_else(|_| PERSONA.to_string());
     let persona = cache_dir.join("persona.md");
-    let full = format!("{base}{}", crate::memory::brief(&data_dir, crate::usage::now_ms()));
+    let language = language_rule(app.state::<ConfigState>().snapshot().brain.language);
+    let full = format!("{base}{language}{}", crate::memory::brief(&data_dir, crate::usage::now_ms()));
     std::fs::write(&persona, full).map_err(|e| e.to_string())?;
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

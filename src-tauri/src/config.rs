@@ -111,6 +111,18 @@ pub struct BrainCfg {
     pub rotate_idle_mins: u64,
     /// …or once a turn's prompt grows past this many tokens.
     pub rotate_prompt_tokens: u64,
+    /// The language she answers in (subtitles and detail). Her voice stays Japanese.
+    pub language: Language,
+}
+
+/// Conversation language: what the user reads. `Auto` follows the user's latest message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    En,
+    Id,
+    Auto,
 }
 
 impl Default for BrainCfg {
@@ -129,6 +141,7 @@ impl Default for BrainCfg {
             ask_permission: true,
             rotate_idle_mins: 30,
             rotate_prompt_tokens: 40_000,
+            language: Language::En,
         }
     }
 }

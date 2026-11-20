@@ -9,6 +9,7 @@ const SETUP_MIN_H = 640;
 import { mountSettings, refreshSettings } from "./settings";
 import { showWelcome } from "./welcome";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { attachImage, imageFrom, IMAGE_EXTENSIONS } from "../attach";
 import { brain, isBusy, type Approval, type AttachmentKind, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
@@ -494,6 +495,25 @@ async function runSetup(): Promise<void> {
   }
 }
 
+/**
+ * First push-to-talk without her ears (speech engine + model): Settings → Voice input, and ask
+ * before downloading anything, like the voice and Claude setup.
+ */
+async function showEarsSetup(): Promise<void> {
+  await showSettings(true);
+  [...document.querySelectorAll<HTMLElement>(".settings-title")]
+    .find((h) => h.textContent === "Voice input")
+    ?.scrollIntoView({ block: "start" });
+  const ears = await invoke<{ phase: string; downloadMb: number }>("listen_setup_status");
+  if (ears.phase === "ready" || ears.phase === "downloading") return;
+  const size = ears.downloadMb >= 1000 ? `${(ears.downloadMb / 1000).toFixed(1)} GB` : `${ears.downloadMb} MB`;
+  showNotice(
+    `To hear you I need my ears first: a one-time download (about ${size}). Everything stays on this PC.`,
+    [{ label: "Download", run: () => void invoke("listen_setup_start") }],
+    20000,
+  );
+}
+
 async function boot(): Promise<void> {
   await brain.on.entry(upsert);
   await brain.on.approval((a) => {
@@ -514,9 +534,10 @@ async function boot(): Promise<void> {
 
   // First run: the setup screen comes first (also from Settings → Run setup again).
   // Right after installing, the core says which guide to open (the installer's choices).
-  const guide = await invoke<"setup" | "voice" | null>("startup_guide");
+  const guide = await invoke<"setup" | "voice" | "ears" | null>("startup_guide");
   const setup = await invoke<{ needsChoice: boolean; phase: string }>("voice_setup_status");
-  if (guide === "setup" || setup.needsChoice) await runSetup();
+  if (guide === "ears") await showEarsSetup();
+  else if (guide === "setup" || setup.needsChoice) await runSetup();
   else if (guide === "voice") {
     await showSettings(true);
     [...document.querySelectorAll<HTMLElement>(".settings-title")]
@@ -525,6 +546,9 @@ async function boot(): Promise<void> {
     showNotice("Thanks for installing! I'm downloading my voice now: progress is right here. I use subtitles until it's done.", [], 12000);
   }
   window.addEventListener("l2c:run-setup", () => void runSetup());
+  await listen<string>("detail:guide", ({ payload }) => {
+    if (payload === "ears") void showEarsSetup();
+  });
   applyStatus(snapshot.status);
   showAttachment(snapshot.attachment, snapshot.attachmentKind);
   input.focus();

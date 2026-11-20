@@ -237,6 +237,26 @@ paying a big model per frame. Needs 5c (Whisper) and 5g (cheap backends).
 - [ ] Runs on the cheap path: one-shot calls with the rolling summary (frames never pile up in a session), vision on agy/Gemini or Codex; a local VLM (e.g. Qwen2.5-VL-3B) only after measuring cost/latency and the Legion's dedicated VRAM (GB via `nvidia-smi`, not utilization %)
 - [ ] Watch mode suppresses auto Gaming Mode (a fullscreen video would otherwise hibernate her)
 
+**5i — Conversation in Bahasa Indonesia**
+
+Goal: the user can ask in Indonesian and read her answers (subtitles, `@detail`) in Indonesian.
+Her voice does not change: `JP:` lines, GPT-SoVITS, `speakable_ja` and the voice-line cache stay
+as they are (the cache is keyed on the JP text, so recorded lines stay valid).
+- [x] Setting `brain.language`: English (default) / Bahasa Indonesia / Auto (answer in the language the user wrote in). Settings → Claude, applies from the next turn (no restart needed if it goes in the per-turn prompt, otherwise a session rotation)
+- [x] The language rule is added by `brain.rs` to the system prompt, not written into `persona.md`, so a user's own `persona.md` keeps working. It replaces persona rule "All text the user reads is English" for that session
+- [x] Protocol: keep the `EN:` tag as "the subtitle line" (any language) so `protocol.rs`, `Say.en`, the widget and old transcripts need no change. Do not add an `ID:` tag unless there is a reason; if one is added, `protocol.rs`, `memory::parse_transcript` and the archive must accept both
+- [x] Ready-made lines (greetings, welcome back, pats/pokes, dizzy, idle chatter, bedtime in [easter.ts](src/easter.ts)) get an `id` subtitle next to `en`; the widget picks it by the setting. `jp` stays the same, so no voice is recorded again
+- [x] Local fast-path commands (route.rs: volume, Spotify, open app…) also understand Indonesian phrasing ("kecilin volume", "putar lagu …"), or fall through to Claude cleanly
+- [x] Out of scope: app UI strings (Settings, notices, tray) stay English for now
+- [x] Memory DB ([memory.rs](src-tauri/src/memory.rs)), mixed English + Indonesian archive:
+  - [x] Schema migration with `PRAGMA user_version`: add a `lang` column (`en` / `id`, detected from the setting at the time, or a cheap heuristic for old rows); copy `memory.db` to `memory.db.bak` before migrating; existing rows (incl. the imported 270k session) stay searchable
+  - [x] Search recall for Indonesian words: `unicode61` has no stemming, so "makan" does not find "dimakan" / "makanannya" (prefix match only covers suffixes). Add a second FTS5 table with the `trigram` tokenizer (substring match, SQLite ≥ 3.34, bundled rusqlite has it) and merge both result lists, or a small Indonesian affix stripper (Sastrawi-style: me-/di-/ber-/ter-/-kan/-an/-nya) applied at index and query time. Measure on real data before picking
+  - [x] Cross-language recall without an LLM: persona tells her to call `memory_search` with keywords in both English and Indonesian (older talk is English); multilingual vectors stay the later optional item in 5f
+  - [x] Notes (`user.md` / `notes.md`): decide one language (recommended: English, shorter and the limits are in characters; Indonesian text is ~20 % longer). The persona rule says so, so notes don't end up mixed
+  - [x] Session brief (last 8 exchanges) and hidden-prompt detection (`is_hidden_prompt` looks for an English marker in the app's own prompts) keep working with Indonesian messages
+  - [x] Tests: Indonesian affixes in search, an Indonesian query finding an English message via the bilingual keywords, migration of a copy of the real DB without losing rows
+- [ ] Verify on the Legion: ask in Indonesian by typing and by push-to-talk (`listen.language` = `id` or auto), check subtitles, `@detail`, voice, and that `memory_search` finds an Indonesian conversation from an earlier session
+
 **5e — Later / optional**
 - [ ] Wake word ("Hey Huohuo"): always-on keyword spotter (privacy + CPU cost; off by default)
 - [ ] Deferred: "Huohuo's hands": her own pastel-green cursor on a capture-excluded overlay + computer use (screenshot → click/type steps, user input cancels, app allow-list). Postponed by the user as too advanced for now

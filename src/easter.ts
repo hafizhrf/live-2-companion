@@ -5,6 +5,19 @@
 // - The later it gets, the sleepier she looks; deep in the night she nods off now and then.
 import type { Say } from "./brain";
 
+/** A ready-made line: English and Indonesian subtitles, one Japanese voice line for both. */
+export interface Line extends Say {
+  id: string;
+}
+
+/** Subtitle language of her ready-made lines (Settings → Claude → Conversation language). */
+export type SubtitleLang = "en" | "id";
+
+/** The line as she says it: the subtitle in `lang`, the same Japanese voice (and voice cache). */
+export function localize(line: Line, lang: SubtitleLang): Say {
+  return { en: lang === "id" ? line.id : line.en, jp: line.jp };
+}
+
 // ---------------------------------------------------------------- dizzy
 
 /** Net turns around her head, in one direction, within the window below. */
@@ -17,11 +30,11 @@ const RING_MAX = 1.0;
 const MAX_STEP = 1.2;
 const COOLDOWN_MS = 25_000;
 
-export const DIZZY_LINES: Say[] = [
-  { en: "W-whoa… everything is spinning…", jp: "わ、わわ…目が回ります…" },
-  { en: "Please stop… my head is going round and round…", jp: "や、やめてください…頭がぐるぐるします…" },
-  { en: "Tail, is the room spinning, or is it just me…?", jp: "尻尾さん、部屋が回ってるの…それとも私…？" },
-  { en: "Ugh… I can see three of you now…", jp: "うう…あなたが三人に見えます…" },
+export const DIZZY_LINES: Line[] = [
+  { en: "W-whoa… everything is spinning…", id: "W-waduh… semuanya muter-muter…", jp: "わ、わわ…目が回ります…" },
+  { en: "Please stop… my head is going round and round…", id: "Udah dong… kepalaku muter-muter…", jp: "や、やめてください…頭がぐるぐるします…" },
+  { en: "Tail, is the room spinning, or is it just me…?", id: "Ekor, kamarnya yang muter, atau aku doang…?", jp: "尻尾さん、部屋が回ってるの…それとも私…？" },
+  { en: "Ugh… I can see three of you now…", id: "Aduh… kamu kelihatan jadi tiga…", jp: "うう…あなたが三人に見えます…" },
 ];
 
 export class SpinDetector {
@@ -114,112 +127,120 @@ export function startSleepiness(opts: {
 
 export const LINES = {
   patShy: [
-    { en: "Ehehe… that tickles…", jp: "えへへ…くすぐったいです…" },
-    { en: "M-my ears are getting warm…", jp: "み、耳が熱くなってきました…" },
+    { en: "Ehehe… that tickles…", id: "Ehehe… geli…", jp: "えへへ…くすぐったいです…" },
+    { en: "M-my ears are getting warm…", id: "T-telingaku jadi anget…", jp: "み、耳が熱くなってきました…" },
   ],
   patHide: [
-    { en: "T-too much! I'm hiding now!", jp: "も、もう無理です！隠れます！" },
-    { en: "Th-that's enough pats for today…!", jp: "きょ、今日はもうなでなで十分です…！" },
+    { en: "T-too much! I'm hiding now!", id: "K-kebanyakan! Aku sembunyi dulu!", jp: "も、もう無理です！隠れます！" },
+    { en: "Th-that's enough pats for today…!", id: "U-udah cukup elus-elusnya buat hari ini…!", jp: "きょ、今日はもうなでなで十分です…！" },
   ],
   pokeNervous: [
-    { en: "U-um… is something wrong?", jp: "あ、あの…どうかしましたか？" },
-    { en: "Eek! Wh-what was that for?", jp: "ひゃっ！な、なんですか？" },
+    { en: "U-um… is something wrong?", id: "A-anu… ada apa?", jp: "あ、あの…どうかしましたか？" },
+    { en: "Eek! Wh-what was that for?", id: "Hiii! K-kenapa sih?", jp: "ひゃっ！な、なんですか？" },
   ],
   pokeAngry: [
-    { en: "Hey! Tail says one more poke and he bites!", jp: "もう！これ以上つついたら、尻尾さんが噛みますよ！" },
-    { en: "Stop poking me…! I'm not a button!", jp: "つつかないでください…！私はボタンじゃありません！" },
+    { en: "Hey! Tail says one more poke and he bites!", id: "Ih! Kata Ekor, sekali lagi colek, dia gigit!", jp: "もう！これ以上つついたら、尻尾さんが噛みますよ！" },
+    { en: "Stop poking me…! I'm not a button!", id: "Jangan colek-colek terus…! Aku bukan tombol!", jp: "つつかないでください…！私はボタンじゃありません！" },
   ],
   shaken: [
-    { en: "P-please don't shake me…!", jp: "ゆ、揺らさないでください…！" },
+    { en: "P-please don't shake me…!", id: "J-jangan digoyang-goyang…!", jp: "ゆ、揺らさないでください…！" },
     ...DIZZY_LINES.slice(0, 2),
   ],
   stare: [
-    { en: "U-um… why are you staring at me…?", jp: "あ、あの…どうしてじっと見てるんですか…？" },
-    { en: "Is… is there something on my face?", jp: "か、顔に何かついてますか…？" },
+    { en: "U-um… why are you staring at me…?", id: "A-anu… kenapa ngeliatin aku terus…?", jp: "あ、あの…どうしてじっと見てるんですか…？" },
+    { en: "Is… is there something on my face?", id: "A-ada sesuatu di mukaku ya?", jp: "か、顔に何かついてますか…？" },
   ],
   welcomeBack: [
-    { en: "Welcome back! I kept your seat warm.", jp: "おかえりなさい！席、温めておきました。" },
-    { en: "Oh, you're back! I was starting to get lonely…", jp: "あ、おかえりなさい！ちょっと寂しくなってきたところでした…" },
-    { en: "Welcome back~ Did you have a good break?", jp: "おかえりなさい〜。いい休憩できましたか？" },
+    { en: "Welcome back! I kept your seat warm.", id: "Selamat datang lagi! Kursimu udah aku jagain.", jp: "おかえりなさい！席、温めておきました。" },
+    { en: "Oh, you're back! I was starting to get lonely…", id: "Eh, kamu balik! Aku mulai kesepian lho…", jp: "あ、おかえりなさい！ちょっと寂しくなってきたところでした…" },
+    { en: "Welcome back~ Did you have a good break?", id: "Selamat datang lagi~ Istirahatnya enak?", jp: "おかえりなさい〜。いい休憩できましたか？" },
   ],
   greetMorning: [
-    { en: "Good morning! Did you sleep well?", jp: "おはようございます！よく眠れましたか？" },
-    { en: "Morning~ Let's do our best today, okay?", jp: "おはようございます〜。今日も一緒に頑張りましょうね？" },
+    { en: "Good morning! Did you sleep well?", id: "Selamat pagi! Tidurnya nyenyak?", jp: "おはようございます！よく眠れましたか？" },
+    { en: "Morning~ Let's do our best today, okay?", id: "Pagi~ Hari ini semangat bareng ya?", jp: "おはようございます〜。今日も一緒に頑張りましょうね？" },
   ],
   greetDay: [
-    { en: "Hello! I'm here if you need me.", jp: "こんにちは！何かあったら呼んでくださいね。" },
-    { en: "Oh, hi! I was waiting for you.", jp: "あ、こんにちは！待ってましたよ。" },
+    { en: "Hello! I'm here if you need me.", id: "Halo! Panggil aku kalau butuh apa-apa ya.", jp: "こんにちは！何かあったら呼んでくださいね。" },
+    { en: "Oh, hi! I was waiting for you.", id: "Eh, hai! Aku nungguin kamu lho.", jp: "あ、こんにちは！待ってましたよ。" },
   ],
   greetEvening: [
-    { en: "Good evening! How was your day?", jp: "こんばんは！今日はどうでしたか？" },
-    { en: "Evening already… you worked hard today.", jp: "もう夕方ですね…今日もお疲れさまです。" },
+    { en: "Good evening! How was your day?", id: "Selamat malam! Gimana hari ini?", jp: "こんばんは！今日はどうでしたか？" },
+    { en: "Evening already… you worked hard today.", id: "Udah sore aja… kamu hebat hari ini.", jp: "もう夕方ですね…今日もお疲れさまです。" },
   ],
   greetNight: [
-    { en: "Still up this late…? I'll keep you company.", jp: "こんな遅くまで…？私がそばにいますね。" },
-    { en: "It's really late… don't stay up too long, okay?", jp: "もうすごく遅いですよ…あまり夜更かししないでくださいね？" },
+    { en: "Still up this late…? I'll keep you company.", id: "Masih begadang…? Aku temenin ya.", jp: "こんな遅くまで…？私がそばにいますね。" },
+    { en: "It's really late… don't stay up too long, okay?", id: "Udah malam banget… jangan begadang kelamaan ya?", jp: "もうすごく遅いですよ…あまり夜更かししないでくださいね？" },
   ],
   greetLongAway: [
-    { en: "You're back! I missed you, you know…", jp: "おかえりなさい！ずっと寂しかったんですよ…" },
-    { en: "It's been days… I'm so glad you came back!", jp: "何日ぶりでしょう…戻ってきてくれて嬉しいです！" },
+    { en: "You're back! I missed you, you know…", id: "Kamu balik! Aku kangen tahu…", jp: "おかえりなさい！ずっと寂しかったんですよ…" },
+    { en: "It's been days… I'm so glad you came back!", id: "Udah berhari-hari… aku senang banget kamu balik!", jp: "何日ぶりでしょう…戻ってきてくれて嬉しいです！" },
   ],
   greetFirst: [
-    { en: "H-hello! I'm Huohuo. Nice to meet you… I'll do my best!", jp: "は、はじめまして！フォフォです。よろしくお願いします…頑張ります！" },
+    {
+      en: "H-hello! I'm Huohuo. Nice to meet you… I'll do my best!",
+      id: "H-halo! Aku Huohuo. Salam kenal… aku bakal berusaha sebaik mungkin!",
+      jp: "は、はじめまして！フォフォです。よろしくお願いします…頑張ります！",
+    },
   ],
   bedtime: [
-    { en: "It's past two… please go to sleep soon, okay?", jp: "もう二時を過ぎてますよ…そろそろ寝てくださいね？" },
-    { en: "Even Tail is asleep already… shouldn't you rest too?", jp: "尻尾さんももう寝ちゃいました…あなたも休みませんか？" },
+    { en: "It's past two… please go to sleep soon, okay?", id: "Udah lewat jam dua… cepet tidur ya?", jp: "もう二時を過ぎてますよ…そろそろ寝てくださいね？" },
+    { en: "Even Tail is asleep already… shouldn't you rest too?", id: "Ekor aja udah tidur… kamu nggak istirahat juga?", jp: "尻尾さんももう寝ちゃいました…あなたも休みませんか？" },
   ],
-} satisfies Record<string, Say[]>;
+} satisfies Record<string, Line[]>;
 
 /** Ready-made idle chatter, by the kind of app in front (idle.rs `app_kind`). */
 export const CHATTER = {
   coding: [
-    { en: "So many lines of code… you're amazing, you know.", jp: "こんなにたくさんのコード…すごいですね。" },
-    { en: "If a bug bites, Tail says he'll bite it back!", jp: "バグに噛まれたら、尻尾さんが噛み返すって言ってます！" },
-    { en: "Don't forget to save your work, okay?", jp: "ちゃんと保存してくださいね？" },
-    { en: "*watches the screen quietly* I don't understand it, but it looks important…", jp: "よく分からないけど、大事そうですね…" },
+    { en: "So many lines of code… you're amazing, you know.", id: "Kodenya banyak banget… kamu keren lho.", jp: "こんなにたくさんのコード…すごいですね。" },
+    { en: "If a bug bites, Tail says he'll bite it back!", id: "Kalau digigit bug, kata Ekor dia gigit balik!", jp: "バグに噛まれたら、尻尾さんが噛み返すって言ってます！" },
+    { en: "Don't forget to save your work, okay?", id: "Jangan lupa di-save ya?", jp: "ちゃんと保存してくださいね？" },
+    {
+      en: "*watches the screen quietly* I don't understand it, but it looks important…",
+      id: "*diam-diam ngeliatin layar* Aku nggak ngerti, tapi kayaknya penting…",
+      jp: "よく分からないけど、大事そうですね…",
+    },
   ],
   browser: [
-    { en: "Finding anything interesting out there?", jp: "何か面白いもの、見つかりましたか？" },
-    { en: "So many tabs… are they all important?", jp: "タブがいっぱい…全部大事なんですか？" },
-    { en: "*peeks at the screen* Ooh, what's that?", jp: "あっ、それは何ですか？" },
+    { en: "Finding anything interesting out there?", id: "Nemu sesuatu yang seru?", jp: "何か面白いもの、見つかりましたか？" },
+    { en: "So many tabs… are they all important?", id: "Tab-nya banyak banget… penting semua?", jp: "タブがいっぱい…全部大事なんですか？" },
+    { en: "*peeks at the screen* Ooh, what's that?", id: "*ngintip layar* Wah, itu apa?", jp: "あっ、それは何ですか？" },
   ],
   video: [
-    { en: "Is it a good one? I'll watch quietly with you.", jp: "面白いですか？私も静かに一緒に見ますね。" },
-    { en: "*hugs her tail* N-nothing scary in this one, right…?", jp: "こ、怖いのは出てきませんよね…？" },
+    { en: "Is it a good one? I'll watch quietly with you.", id: "Seru nggak? Aku ikut nonton diam-diam ya.", jp: "面白いですか？私も静かに一緒に見ますね。" },
+    { en: "*hugs her tail* N-nothing scary in this one, right…?", id: "*meluk ekornya* N-nggak ada yang serem kan…?", jp: "こ、怖いのは出てきませんよね…？" },
   ],
   music: [
-    { en: "This song is nice… Tail is swaying along.", jp: "いい曲ですね…尻尾さんも揺れてます。" },
-    { en: "Music makes everything a little less scary.", jp: "音楽があると、ちょっとだけ怖くなくなります。" },
+    { en: "This song is nice… Tail is swaying along.", id: "Lagunya enak… Ekor ikut goyang.", jp: "いい曲ですね…尻尾さんも揺れてます。" },
+    { en: "Music makes everything a little less scary.", id: "Kalau ada musik, semuanya jadi nggak terlalu serem.", jp: "音楽があると、ちょっとだけ怖くなくなります。" },
   ],
   chat: [
-    { en: "Talking with friends? That's nice.", jp: "お友達とお話ですか？いいですね。" },
-    { en: "Say hi to them from me… if that's okay.", jp: "よかったら、私からもよろしくって伝えてください。" },
+    { en: "Talking with friends? That's nice.", id: "Lagi ngobrol sama temen? Asyik ya.", jp: "お友達とお話ですか？いいですね。" },
+    { en: "Say hi to them from me… if that's okay.", id: "Titip salam dari aku ya… kalau boleh.", jp: "よかったら、私からもよろしくって伝えてください。" },
   ],
   work: [
-    { en: "You're working so hard… I'm cheering for you!", jp: "すごく頑張ってますね…応援してます！" },
-    { en: "One step at a time. You've got this.", jp: "一歩ずつで大丈夫です。あなたならできます。" },
+    { en: "You're working so hard… I'm cheering for you!", id: "Kamu kerja keras banget… aku dukung terus!", jp: "すごく頑張ってますね…応援してます！" },
+    { en: "One step at a time. You've got this.", id: "Pelan-pelan aja. Kamu pasti bisa.", jp: "一歩ずつで大丈夫です。あなたならできます。" },
   ],
   other: [
-    { en: "I'm right here if you need me.", jp: "何かあったら、ここにいますからね。" },
-    { en: "*hums softly* …Oh! Was I being too loud?", jp: "あっ！うるさかったですか？" },
+    { en: "I'm right here if you need me.", id: "Aku di sini kalau kamu butuh.", jp: "何かあったら、ここにいますからね。" },
+    { en: "*hums softly* …Oh! Was I being too loud?", id: "*bersenandung pelan* …Eh! Aku berisik ya?", jp: "あっ！うるさかったですか？" },
   ],
   care: [
-    { en: "Have you had some water lately?", jp: "最近、お水飲みましたか？" },
-    { en: "Rest your eyes for a moment, okay? Look at something far away.", jp: "少し目を休めてくださいね。遠くを見てみてください。" },
-    { en: "Let's stretch a little! Arms up~", jp: "ちょっとストレッチしましょう！腕を上に〜" },
-    { en: "How about a tiny break? I'll keep watch.", jp: "少し休憩しませんか？私が見張ってますから。" },
+    { en: "Have you had some water lately?", id: "Udah minum air belum?", jp: "最近、お水飲みましたか？" },
+    { en: "Rest your eyes for a moment, okay? Look at something far away.", id: "Istirahatin matanya sebentar ya? Coba lihat yang jauh.", jp: "少し目を休めてくださいね。遠くを見てみてください。" },
+    { en: "Let's stretch a little! Arms up~", id: "Yuk peregangan dikit! Tangan ke atas~", jp: "ちょっとストレッチしましょう！腕を上に〜" },
+    { en: "How about a tiny break? I'll keep watch.", id: "Istirahat sebentar yuk? Aku yang jagain.", jp: "少し休憩しませんか？私が見張ってますから。" },
   ],
   lateNight: [
-    { en: "It's getting really late… just a little more, then sleep?", jp: "もうすごく遅いですよ…あと少ししたら寝ませんか？" },
-    { en: "Even the spirits are asleep now… *yawns*", jp: "幽霊さんたちももう寝てますよ…ふぁぁ" },
+    { en: "It's getting really late… just a little more, then sleep?", id: "Udah malam banget… dikit lagi terus tidur ya?", jp: "もうすごく遅いですよ…あと少ししたら寝ませんか？" },
+    { en: "Even the spirits are asleep now… *yawns*", id: "Hantu-hantu aja udah tidur… *menguap*", jp: "幽霊さんたちももう寝てますよ…ふぁぁ" },
   ],
-} satisfies Record<string, Say[]>;
+} satisfies Record<string, Line[]>;
 
 export type AppKind = keyof typeof CHATTER;
 
 /** A ready-made remark: late at night a sleepy one, otherwise about the app in front or care. */
-export function chatterLines(kind: string, date = new Date()): Say[] {
+export function chatterLines(kind: string, date = new Date()): Line[] {
   const h = date.getHours();
   if (h >= 23 || h < 5) return CHATTER.lateNight;
   const own = CHATTER[(kind in CHATTER ? kind : "other") as AppKind];
@@ -227,7 +248,7 @@ export function chatterLines(kind: string, date = new Date()): Say[] {
 }
 
 /** A local start-up greeting (when Claude is not ready): time of day and how long they were away. */
-export function greetingLines(awaySecs: number | null, date = new Date()): Say[] {
+export function greetingLines(awaySecs: number | null, date = new Date()): Line[] {
   if (awaySecs === null) return LINES.greetFirst;
   if (awaySecs >= 2 * 86_400) return LINES.greetLongAway;
   const h = date.getHours();

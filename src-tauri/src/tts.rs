@@ -10,7 +10,22 @@ use crate::config::{ConfigState, TtsCfg};
 use crate::hibernate::Service;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+/// Streams the widget is playing right now; background pre-rendering yields to them.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PRERENDERING: AtomicBool = AtomicBool::new(false);
+/// Pre-rendering gives up after this long (e.g. Gaming Mode all evening); next start resumes.
+const PRERENDER_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// Held while a widget stream runs (see [`Tts::live_stream`]).
+pub struct LiveStream(());
+
+impl Drop for LiveStream {
+    fn drop(&mut self) {
+        LIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -115,6 +130,10 @@ impl Tts {
     /// Like [`Self::synthesize`], but kept on disk: a ready-made line is synthesized once and
     /// played from its file afterwards (no GPU). The key covers the text and every voice setting,
     /// so a new voice simply misses the cache.
+    ///
+    /// Ready-made lines are her *reserved* voice: they never wait for the engine to start (that
+    /// takes ~45 s after boot). A line not rendered yet while the engine is still starting is
+    /// skipped (subtitle only); [`Self::prerender`] fills the cache in the background.
     pub fn synthesize_cached(
         &self,
         app: &AppHandle,
@@ -122,10 +141,9 @@ impl Tts {
         on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), String> {
         let cfg = app.state::<ConfigState>().snapshot().tts;
-        let Some(dir) = app.path().app_cache_dir().ok().map(|d| d.join("voice-lines")) else {
+        let Some(file) = cache_file(app, &cfg, text) else {
             return self.synthesize(app, text, on_chunk);
         };
-        let file = dir.join(format!("{:016x}.wav", cache_key(&cfg, &crate::voice_setup::ref_audio(app, &cfg), text)));
         if let Ok(bytes) = std::fs::read(&file) {
             for chunk in bytes.chunks(32 * 1024) {
                 if !on_chunk(chunk) {
@@ -134,6 +152,11 @@ impl Tts {
             }
             return Ok(());
         }
+        if !self.is_ready() {
+            self.warm(app);
+            return Err("This line has no recorded voice yet (the voice engine is starting).".into());
+        }
+        let dir = file.parent().map(PathBuf::from).unwrap_or_default();
         let mut all = Vec::new();
         let mut complete = true;
         let result = self.synthesize(app, text, &mut |chunk: &[u8]| {
@@ -148,6 +171,57 @@ impl Tts {
             let _ = std::fs::write(&file, &all);
         }
         result
+    }
+
+    /// Mark a widget stream as running until the guard drops.
+    pub fn live_stream(&self) -> LiveStream {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+        LiveStream(())
+    }
+
+    fn is_ready(&self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        self.reap_locked(&mut st);
+        st.phase == Phase::Ready
+    }
+
+    /// Record her ready-made lines (greetings, welcome back, easter eggs…) in the background, so
+    /// they play from disk right away later, even straight after Windows starts. Only while the
+    /// engine is already up, and never while she is actually talking. Once per app run.
+    pub fn prerender(app: &AppHandle, texts: Vec<String>) {
+        if PRERENDERING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let tts = app.state::<Tts>();
+            let started = Instant::now();
+            let mut recorded = 0;
+            'lines: for text in texts {
+                loop {
+                    let cfg = app.state::<ConfigState>().snapshot().tts;
+                    if started.elapsed() > PRERENDER_MAX || !Self::configured(&app, &cfg) || cfg.muted {
+                        break 'lines;
+                    }
+                    if cache_file(&app, &cfg, &text).is_none_or(|f| f.is_file()) {
+                        continue 'lines; // recorded already
+                    }
+                    if tts.is_ready() && LIVE.load(Ordering::SeqCst) == 0 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                // Give way to her real speech: a cut-off line is not kept and comes back later.
+                let ok = tts.synthesize_cached(&app, &text, &mut |_| LIVE.load(Ordering::SeqCst) == 0);
+                if ok.is_ok() {
+                    recorded += 1;
+                }
+            }
+            if recorded > 0 {
+                eprintln!("[tts] recorded {recorded} ready-made lines");
+            }
+            PRERENDERING.store(false, Ordering::SeqCst);
+        });
     }
 
     /// Kill the server (hibernate, quit, voice turned off).
@@ -412,6 +486,12 @@ impl Service for TtsService {
     fn resume(&self, _app: &AppHandle) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// Where a ready-made line's recording lives (it may not exist yet).
+fn cache_file(app: &AppHandle, cfg: &TtsCfg, text: &str) -> Option<PathBuf> {
+    let dir = app.path().app_cache_dir().ok()?.join("voice-lines");
+    Some(dir.join(format!("{:016x}.wav", cache_key(cfg, &crate::voice_setup::ref_audio(app, cfg), text))))
 }
 
 /// Cache key of a synthesized line: the text and everything that changes how it sounds.

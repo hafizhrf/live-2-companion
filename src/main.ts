@@ -1,4 +1,5 @@
 import "@fontsource-variable/fredoka"; // the speech bubble's rounded, playful font (OFL)
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
@@ -8,7 +9,7 @@ import { AlphaHitTester } from "./live2d/hittest";
 import { MOOD_NAMES, PROPS, PROP_NAMES, isMood } from "./live2d/moods";
 import { attachDragAndClick } from "./interaction/drag";
 import { attachWheelResize, resetSize, resizeBy } from "./interaction/resize";
-import { brain, isBusy, type BrainStatus, type Say } from "./brain";
+import { brain, isBusy, type BrainStatus } from "./brain";
 import type { Mood } from "./live2d/moods";
 import { Bubble } from "./bubble";
 import { ApprovalCard } from "./approval";
@@ -23,8 +24,11 @@ import {
   greetingLines,
   chatterLines,
   CHATTER,
+  localize,
   pick,
   startSleepiness,
+  type Line,
+  type SubtitleLang,
 } from "./easter";
 import { Voice, tts } from "./voice";
 
@@ -293,21 +297,32 @@ async function boot(): Promise<void> {
   let brainBusy = false;
   await brain.on.status((s) => (brainBusy = isBusy(s) && !s.quiet));
   const eggBusy = () => brainBusy || ask.showing;
-  const eggSay = (lines: Say[], mood?: Mood) => {
+  // Subtitle language of her ready-made lines (the conversation language; Auto follows what the
+  // user wrote last). The Japanese voice line is the same in both, so its recording is shared.
+  let subtitleLang: SubtitleLang = "en";
+  const refreshLang = () =>
+    void invoke<SubtitleLang>("subtitle_language").then((l) => (subtitleLang = l)).catch(() => {});
+  refreshLang();
+  await listen("settings:changed", refreshLang);
+  await brain.on.entry((entry) => {
+    if (entry.role === "user") refreshLang();
+  });
+  const sayReady = (lines: Line[]) => voice.speak(localize(pick(lines), subtitleLang), true); // voice cached on disk
+  const eggSay = (lines: Line[], mood?: Mood) => {
     if (eggBusy()) return;
     if (mood) stage.playMood(mood, 7000);
-    voice.speak(pick(lines), true); // ready-made: its voice is cached on disk
+    sayReady(lines);
   };
 
   onSpin = () => {
     if (talking || eggBusy()) return;
     stage.dizzy();
-    voice.speak(pick(DIZZY_LINES), true);
+    sayReady(DIZZY_LINES);
   };
   const shaker = new ShakeDetector(() => {
     if (eggBusy()) return;
     stage.dizzy();
-    voice.speak(pick(LINES.shaken), true);
+    sayReady(LINES.shaken);
   });
   await getCurrentWindow().onMoved(({ payload }) => shaker.feed(payload.x));
   onStare = () => {
@@ -328,7 +343,7 @@ async function boot(): Promise<void> {
     if (pats.strokes === 0) return; // not a real stroke yet
     window.clearTimeout(patIdle);
     if (stroke && pats.strokes === 1) stage.patFace();
-    if (stroke && pats.strokes === PAT_SHY_AT && !eggBusy()) voice.speak(pick(LINES.patShy), true);
+    if (stroke && pats.strokes === PAT_SHY_AT && !eggBusy()) sayReady(LINES.patShy);
     if (stroke && pats.strokes === PAT_HIDE_AT) {
       pats.reset();
       eggSay(LINES.patHide, "scared"); // hides behind her pillow or flag
@@ -353,7 +368,9 @@ async function boot(): Promise<void> {
     transcribing: "Transcribing…",
     downloading: "Getting my ears ready…",
   };
-  await listen<{ state: string }>("listen:state", ({ payload }) => bubble.ear(EAR[payload.state] ?? null));
+  await listen<{ state: string; percent?: number }>("listen:state", ({ payload }) => {
+    bubble.ear(EAR[payload.state] ?? null, payload.percent !== undefined ? `${payload.percent}%` : null);
+  });
   // Ready-made idle chatter (idle.chatterSource = ready): about the app in front, or care.
   await listen<{ kind: string }>("easter:chatter", ({ payload }) => {
     const lines = chatterLines(payload.kind);
@@ -369,6 +386,20 @@ async function boot(): Promise<void> {
       if (performance.now() - cursorMovedAt < 3 * 60_000) eggSay(LINES.bedtime, "sleepy");
     },
   });
+
+  // Her reserved voice: record every ready-made line once in the background (greetings and
+  // welcome-back first), so they play from disk right away, even straight after Windows starts.
+  if (voice.active) {
+    const { greetMorning, greetDay, greetEvening, greetNight, greetLongAway, greetFirst, welcomeBack, ...rest } = LINES;
+    const reserved = [
+      [greetMorning, greetDay, greetEvening, greetNight, greetLongAway, greetFirst, welcomeBack],
+      Object.values(rest),
+      [DIZZY_LINES],
+      Object.values(CHATTER),
+    ].flat(2);
+    const texts = [...new Set(reserved.map((s) => s.jp?.trim()).filter((t): t is string => !!t))];
+    void invoke("tts_prerender", { texts }).catch(() => {});
+  }
 
   // Settings tab: render options apply live; "Test voice" speaks a sample line.
   await listen<{ maxFps: number; props: Record<string, boolean> }>("widget:render", ({ payload }) => {

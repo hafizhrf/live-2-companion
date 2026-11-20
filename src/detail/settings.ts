@@ -22,6 +22,7 @@ interface Config {
     askPermission: boolean;
     rotateIdleMins: number;
     rotatePromptTokens: number;
+    language: "en" | "id" | "auto";
   };
   tts: {
     enabled: boolean;
@@ -85,6 +86,7 @@ type Row =
   | { kind: "shortcut"; label: string; desc?: string; get: (c: Config) => string; set: (v: string) => Patch }
   | { kind: "buttons"; label: string; desc?: string; buttons: { label: string; run: () => Promise<unknown> }[] }
   | { kind: "engine"; label: string }
+  | { kind: "ears"; label: string }
   | { kind: "claude" }
   | { kind: "usage" }
   | { kind: "spotify" };
@@ -129,6 +131,15 @@ interface EngineState {
   message: string | null;
   gpu: string | null;
   engineDir: string;
+}
+
+/** Voice input ("her ears") setup state (listen.rs). */
+interface EarsState {
+  phase: "missing" | "downloading" | "ready" | "error";
+  percent: number;
+  message: string | null;
+  downloadMb: number;
+  model: string;
 }
 
 interface Section {
@@ -230,6 +241,18 @@ const SECTIONS: Section[] = [
     title: "Claude",
     rows: [
       { kind: "claude" },
+      {
+        kind: "choice",
+        label: "Conversation language",
+        desc: "What she writes: subtitles, details and her ready-made lines. Her voice stays Japanese. Auto answers in the language you wrote in. Changing it starts a fresh session (her memory stays).",
+        options: [
+          { value: "en", label: "English" },
+          { value: "id", label: "Bahasa Indonesia" },
+          { value: "auto", label: "Auto" },
+        ],
+        get: (c) => c.brain.language,
+        set: (v) => ({ brain: { language: v } }),
+      },
       {
         kind: "text",
         label: "Fast model",
@@ -455,10 +478,11 @@ const SECTIONS: Section[] = [
       {
         kind: "toggle",
         label: "Talk with the microphone",
-        desc: "Speech is turned into text on this computer (Whisper); nothing is uploaded. The first time downloads the speech model.",
+        desc: "Speech is turned into text on this computer (Whisper); nothing is uploaded.",
         get: (c) => c.listen.enabled,
         set: (v) => ({ listen: { enabled: v } }),
       },
+      { kind: "ears", label: "Her ears" },
       {
         kind: "choice",
         label: "Speech model",
@@ -521,6 +545,7 @@ const SECTIONS: Section[] = [
 
 let view: SettingsView | null = null;
 let engine: EngineState | null = null;
+let ears: EarsState | null = null;
 let claude: ClaudeStatus | null = null;
 let usage: UsageSummary | null = null;
 let spotify: { connected: boolean; callback: string } | null = null;
@@ -741,6 +766,23 @@ function engineText(): string {
   }
 }
 
+/** One line about the speech engine + model for the Settings row. */
+function earsText(): string {
+  const e = ears;
+  if (!e) return "";
+  const size = e.downloadMb >= 1000 ? `${(e.downloadMb / 1000).toFixed(1)} GB` : `${e.downloadMb} MB`;
+  switch (e.phase) {
+    case "ready":
+      return `Ready (${e.model} model). Hold the push-to-talk key and speak.`;
+    case "downloading":
+      return `Downloading… ${e.percent}%`;
+    case "error":
+      return e.message ?? "The download failed.";
+    default:
+      return `Not downloaded yet: about ${size}, once. Needed for push-to-talk.`;
+  }
+}
+
 function control(row: Row, c: Config): HTMLElement {
   switch (row.kind) {
     case "toggle":
@@ -891,6 +933,25 @@ function control(row: Row, c: Config): HTMLElement {
       }
       return wrap;
     }
+    case "ears": {
+      const wrap = el("div", "engine");
+      const e = ears;
+      if (!e) return wrap;
+      if (e.phase === "downloading") {
+        const bar = el("div", "progress");
+        const fill = el("div", "progress-fill");
+        fill.style.width = `${e.percent}%`;
+        bar.append(fill);
+        wrap.append(bar);
+      } else if (e.phase === "ready") {
+        wrap.append(el("span", "engine-ok", "Installed"));
+      } else {
+        const b = el("button", "btn allow", e.phase === "error" ? "Retry" : "Download");
+        b.addEventListener("click", () => void invoke("listen_setup_start").catch((err) => toast(String(err), true)));
+        wrap.append(b);
+      }
+      return wrap;
+    }
     case "buttons": {
       const wrap = el("div", "buttons");
       for (const { label, run } of row.buttons) {
@@ -942,6 +1003,7 @@ function render(): void {
       const desc =
         row.kind === "autostart" && view.dev ? "Available in the installed app."
         : row.kind === "engine" ? engineText()
+        : row.kind === "ears" ? earsText()
         : row.desc;
       if (desc) text.append(el("div", "row-desc", desc));
       line.append(text, control(row, c));
@@ -970,6 +1032,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
   toastEl = el("div", "settings-toast");
   view = await invoke<SettingsView>("settings_get");
   engine = await invoke<EngineState>("voice_setup_status");
+  ears = await invoke<EarsState>("listen_setup_status");
   await loadUsage();
   await loadSpotify();
   render();
@@ -978,8 +1041,13 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
     engine = e.payload;
     render();
   });
-  await listen<SettingsView>("settings:changed", (e) => {
+  await listen<EarsState>("listen:setup", (e) => {
+    ears = e.payload;
+    render();
+  });
+  await listen<SettingsView>("settings:changed", async (e) => {
     view = e.payload;
+    ears = await invoke<EarsState>("listen_setup_status"); // another model may need a download
     render();
   });
 }
@@ -988,6 +1056,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
 export async function refreshSettings(): Promise<void> {
   view = await invoke<SettingsView>("settings_get");
   engine = await invoke<EngineState>("voice_setup_status");
+  ears = await invoke<EarsState>("listen_setup_status");
   await loadUsage();
   render();
 }

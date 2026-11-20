@@ -3,16 +3,20 @@
 //!
 //! - Mic: `cpal` (CoreAudio / WASAPI), default input device, mixed to mono while recording.
 //! - Speech-to-text: whisper.cpp's `whisper-server`, run as a local sidecar on 127.0.0.1 (like
-//!   the voice engine): Windows downloads the official CUDA build on first use (Legion GPU),
-//!   macOS uses Homebrew's `whisper-cpp`. The model (`ggml-<name>.bin`) is downloaded once.
+//!   the voice engine). macOS uses Homebrew's `whisper-cpp`.
+//! - Setup ("her ears"): nothing is downloaded behind the user's back. The first push-to-talk
+//!   opens Settings → Voice input with a Download button (the official CUDA build on an NVIDIA
+//!   PC, plus the `ggml-<name>.bin` model), like the voice and Claude setup.
 //! - Nothing leaves the computer. The server stops after a few idle minutes and on Gaming Mode.
 
-use crate::config::ConfigState;
+use crate::config::{ConfigState, ListenCfg};
 use crate::hibernate::Service;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,8 +26,13 @@ const RATE: u32 = 16_000;
 const MAX_RECORDING: Duration = Duration::from_secs(60);
 const IDLE_STOP: Duration = Duration::from_secs(5 * 60);
 const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+/// A pinned release with Windows builds, downloaded directly: no GitHub API (rate-limited to
+/// 60 requests an hour), and the newest release does not always ship binaries.
 #[cfg(windows)]
-const RELEASES: &str = "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest";
+const RELEASE: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.4";
+/// Download sizes (MB) for the setup prompt.
+const ENGINE_MB_CUDA: u64 = 436;
+const ENGINE_MB_CPU: u64 = 4;
 
 struct Recording {
     stop: mpsc::Sender<()>,
@@ -41,12 +50,72 @@ pub struct Listen {
     recording: Mutex<Option<Recording>>,
     server: Mutex<Option<Server>>,
     last_used: Mutex<Option<Instant>>,
+    /// Ears setup: a download is running, its progress, and the last error.
+    installing: AtomicBool,
+    percent: AtomicU64,
+    failed: Mutex<Option<String>>,
+}
+
+/// Ears setup state for Settings → Voice input (`listen:setup` event).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarsState {
+    /// missing / downloading / ready / error
+    phase: &'static str,
+    percent: u64,
+    message: Option<String>,
+    /// What a download still needs (MB): engine (when missing) + model.
+    download_mb: u64,
+    model: String,
 }
 
 /// Tell the widget what the ear is doing (her status text): listening / transcribing /
 /// downloading, or idle.
 fn state(app: &AppHandle, state: &str) {
     let _ = app.emit("listen:state", json!({ "state": state }));
+}
+
+/// An NVIDIA GPU (CUDA build of the engine), checked once.
+fn has_nvidia() -> bool {
+    static NVIDIA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NVIDIA.get_or_init(|| {
+        let mut cmd = Command::new("nvidia-smi");
+        cmd.arg("-L");
+        cfg!(windows) && hidden(cmd).status().is_ok_and(|s| s.success())
+    })
+}
+
+fn model_mb(model: &str) -> u64 {
+    match model {
+        "tiny" => 75,
+        "base" => 142,
+        "small" => 466,
+        "medium" => 1500,
+        _ => 3000,
+    }
+}
+
+fn whisper_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("whisper"))
+}
+
+/// The engine and the model on disk, if both are there.
+fn installed_paths(app: &AppHandle, cfg: &ListenCfg) -> Option<(PathBuf, PathBuf)> {
+    let dir = whisper_dir(app).ok()?;
+    let exe = find_server(&dir, cfg.server_path.as_deref())?;
+    let model = dir.join(format!("ggml-{}.bin", cfg.model));
+    model.is_file().then_some((exe, model))
+}
+
+/// A console program without a console window (the app has none, so Windows would open one).
+fn hidden(mut cmd: Command) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
 }
 
 fn notice(app: &AppHandle, text: String) {
@@ -57,7 +126,18 @@ fn notice(app: &AppHandle, text: String) {
 impl Listen {
     /// Push-to-talk pressed: start recording.
     pub fn press(&self, app: &AppHandle) {
-        if !app.state::<ConfigState>().snapshot().listen.enabled {
+        let cfg = app.state::<ConfigState>().snapshot().listen;
+        if !cfg.enabled {
+            return;
+        }
+        // Ears not set up yet: ask first (Settings → Voice input), never download on our own.
+        if installed_paths(app, &cfg).is_none() {
+            if self.installing.load(Ordering::SeqCst) {
+                let p = self.percent.load(Ordering::SeqCst);
+                notice(app, format!("Still downloading my ears… {p}%. Try again when it's done!"));
+            } else {
+                open_setup(app);
+            }
             return;
         }
         let mut rec = self.recording.lock().unwrap();
@@ -74,8 +154,12 @@ impl Listen {
         // Warm the engine meanwhile: by the time they let go it is ready.
         let app2 = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = app2.state::<Listen>().ensure_server(&app2) {
+            let listen = app2.state::<Listen>();
+            if let Err(e) = listen.ensure_server(&app2) {
                 eprintln!("[listen] warm-up: {e}");
+                if listen.recording.lock().unwrap().is_none() {
+                    notice(&app2, e); // released already: nobody else reports it
+                }
             }
         });
     }
@@ -137,7 +221,7 @@ impl Listen {
         Ok(clean_transcript(v["text"].as_str().unwrap_or_default()))
     }
 
-    /// The running server's port, starting it (and fetching what it needs) if necessary.
+    /// The running server's port, starting it if necessary (the ears must be set up).
     fn ensure_server(&self, app: &AppHandle) -> Result<u16, String> {
         let cfg = app.state::<ConfigState>().snapshot().listen;
         let mut server = self.server.lock().unwrap();
@@ -148,20 +232,8 @@ impl Listen {
             let _ = s.child.kill();
             *server = None;
         }
-        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("whisper");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let exe = match find_server(&dir, cfg.server_path.as_deref()) {
-            Some(exe) => exe,
-            None => {
-                state(app, "downloading");
-                install_server(&dir)?
-            }
-        };
-        let model = dir.join(format!("ggml-{}.bin", cfg.model));
-        if !model.is_file() {
-            state(app, "downloading");
-            download(&format!("{MODEL_URL}/ggml-{}.bin", cfg.model), &model)?;
-        }
+        let (exe, model) =
+            installed_paths(app, &cfg).ok_or("My ears are not downloaded yet: Settings → Voice input.")?;
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
         let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4).to_string();
         let mut cmd = Command::new(&exe);
@@ -196,6 +268,63 @@ impl Listen {
         Ok(port)
     }
 
+    /// Ears setup state for Settings.
+    pub fn status(&self, app: &AppHandle) -> EarsState {
+        let cfg = app.state::<ConfigState>().snapshot().listen;
+        let engine_missing = whisper_dir(app).ok().and_then(|d| find_server(&d, cfg.server_path.as_deref())).is_none();
+        let model_missing = whisper_dir(app).map_or(true, |d| !d.join(format!("ggml-{}.bin", cfg.model)).is_file());
+        let engine_mb = if !engine_missing { 0 } else if has_nvidia() { ENGINE_MB_CUDA } else { ENGINE_MB_CPU };
+        let download_mb = engine_mb + if model_missing { model_mb(&cfg.model) } else { 0 };
+        let failed = self.failed.lock().unwrap().clone();
+        let phase = if self.installing.load(Ordering::SeqCst) {
+            "downloading"
+        } else if !engine_missing && !model_missing {
+            "ready"
+        } else if failed.is_some() {
+            "error"
+        } else {
+            "missing"
+        };
+        EarsState { phase, percent: self.percent.load(Ordering::SeqCst), message: failed, download_mb, model: cfg.model }
+    }
+
+    fn emit_status(&self, app: &AppHandle) {
+        let _ = app.emit("listen:setup", self.status(app));
+    }
+
+    /// Download what the ears still need, in the background (Settings → Download).
+    pub fn start_install(&self, app: &AppHandle) {
+        if self.installing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        *self.failed.lock().unwrap() = None;
+        self.percent.store(0, Ordering::SeqCst);
+        self.emit_status(app);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let listen = app.state::<Listen>();
+            let cfg = app.state::<ConfigState>().snapshot().listen;
+            let result = install(&app, &cfg, &|p| {
+                listen.percent.store(p, Ordering::SeqCst);
+                listen.emit_status(&app);
+                let _ = app.emit("listen:state", json!({ "state": "downloading", "percent": p }));
+            });
+            listen.installing.store(false, Ordering::SeqCst);
+            state(&app, "idle");
+            match result {
+                Ok(()) => {
+                    let key = app.state::<ConfigState>().snapshot().hotkeys.push_to_talk.replace("CmdOrCtrl", "Ctrl");
+                    notice(&app, format!("My ears are ready! Hold {key} and talk to me."));
+                }
+                Err(e) => {
+                    eprintln!("[listen] setup: {e}");
+                    *listen.failed.lock().unwrap() = Some(e);
+                }
+            }
+            listen.emit_status(&app);
+        });
+    }
+
     pub fn stop_server(&self) {
         if let Some(mut s) = self.server.lock().unwrap().take() {
             let _ = s.child.kill();
@@ -211,6 +340,52 @@ impl Listen {
             self.stop_server();
         }
     }
+}
+
+/// Download the engine and the model where missing.
+fn install(app: &AppHandle, cfg: &ListenCfg, on_progress: &dyn Fn(u64)) -> Result<(), String> {
+    let dir = whisper_dir(app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let engine_mb = if has_nvidia() { ENGINE_MB_CUDA } else { ENGINE_MB_CPU };
+    let need_engine = find_server(&dir, cfg.server_path.as_deref()).is_none();
+    let model = dir.join(format!("ggml-{}.bin", cfg.model));
+    let need_model = !model.is_file();
+    // One progress bar over both downloads, weighted by size.
+    let (a, b) = (if need_engine { engine_mb } else { 0 }, if need_model { model_mb(&cfg.model) } else { 0 });
+    let total = (a + b).max(1);
+    if need_engine {
+        install_server(&dir, &|p| on_progress(p * a / total))?;
+    }
+    if need_model {
+        download(&format!("{MODEL_URL}/ggml-{}.bin", cfg.model), &model, &|p| on_progress((a * 100 + p * b) / total))?;
+    }
+    Ok(())
+}
+
+/// First push-to-talk without ears: open Settings → Voice input with the download prompt.
+fn open_setup(app: &AppHandle) {
+    let open = app.get_webview_window(crate::window::DETAIL).is_some();
+    if !open {
+        // A new window reads this once it has loaded.
+        *crate::voice_setup::STARTUP_GUIDE.lock().unwrap() = Some("ears");
+    }
+    if let Err(e) = crate::window::open_detail(app) {
+        eprintln!("[listen] could not open the setup: {e}");
+        return;
+    }
+    if open {
+        let _ = app.emit_to(crate::window::DETAIL, "detail:guide", "ears");
+    }
+}
+
+#[tauri::command]
+pub fn listen_setup_status(app: AppHandle) -> EarsState {
+    app.state::<Listen>().status(&app)
+}
+
+#[tauri::command]
+pub fn listen_setup_start(app: AppHandle) {
+    app.state::<Listen>().start_install(&app);
 }
 
 /// Gaming Mode: the engine goes away (VRAM); it starts again on the next push-to-talk.
@@ -384,65 +559,63 @@ fn find_in(dir: &Path, name: &str) -> Result<PathBuf, String> {
     Err("not found".into())
 }
 
-fn download(url: &str, to: &Path) -> Result<(), String> {
+/// Download `url` to `to` (via a `.part` file), reporting whole percents to `on_progress`.
+fn download(url: &str, to: &Path, on_progress: &dyn Fn(u64)) -> Result<(), String> {
+    use std::io::{Read, Write};
     eprintln!("[listen] downloading {url}");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_body(Some(Duration::from_secs(600)))
+        .timeout_recv_body(Some(Duration::from_secs(1800)))
         .build()
         .into();
-    let mut resp = agent.get(url).call().map_err(|e| format!("Download failed: {e}"))?;
+    let mut resp = agent.get(url).call().map_err(|e| format!("Could not download my ears: {e}"))?;
+    let total: u64 = resp.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0);
     let part = to.with_extension("part");
     let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-    std::io::copy(&mut resp.body_mut().as_reader(), &mut file).map_err(|e| format!("Download failed: {e}"))?;
+    let mut reader = resp.body_mut().with_config().limit(u64::MAX).reader();
+    let mut buf = vec![0u8; 256 * 1024];
+    let (mut done, mut shown) = (0u64, u64::MAX);
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("Could not download my ears: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        done += n as u64;
+        let percent = if total > 0 { done * 100 / total } else { 0 };
+        if percent != shown {
+            shown = percent;
+            on_progress(percent);
+        }
+    }
     drop(file);
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
 
 /// Windows: fetch the official whisper.cpp build (CUDA when an NVIDIA GPU is present) into
 /// `<dir>/engine`. Elsewhere: explain how to install it.
-fn install_server(dir: &Path) -> Result<PathBuf, String> {
+fn install_server(dir: &Path, on_progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into();
-        let mut resp = agent
-            .get(RELEASES)
-            .header("User-Agent", "Live2Companion")
-            .call()
-            .map_err(|e| format!("Could not look up the speech engine: {e}"))?;
-        let release: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
-        let assets = release["assets"].as_array().cloned().unwrap_or_default();
-        let nvidia = Command::new("nvidia-smi").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-        let pick = |want: &[&str]| {
-            assets.iter().find(|a| {
-                let n = a["name"].as_str().unwrap_or_default().to_lowercase();
-                n.ends_with(".zip") && n.contains("x64") && want.iter().all(|w| n.contains(w))
-            })
-        };
-        let asset = (if nvidia { pick(&["cublas"]) } else { None })
-            .or_else(|| pick(&["bin-x64"]))
-            .ok_or("No Windows build of the speech engine was found.")?;
-        let url = asset["browser_download_url"].as_str().ok_or("Bad release data.")?;
+        let asset = if has_nvidia() { "whisper-cublas-12.4.0-bin-x64.zip" } else { "whisper-bin-x64.zip" };
         let zip = dir.join("engine.zip");
-        download(url, &zip)?;
+        download(&format!("{RELEASE}/{asset}"), &zip, on_progress)?;
         let engine = dir.join("engine");
         let _ = std::fs::remove_dir_all(&engine);
-        let status = Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Expand-Archive", "-LiteralPath"])
-            .arg(&zip)
-            .arg("-DestinationPath")
-            .arg(&engine)
-            .status()
-            .map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&engine).map_err(|e| e.to_string())?;
+        // Windows' own tar (bsdtar) unpacks zip files.
+        let mut tar = Command::new("tar");
+        tar.arg("-xf").arg(&zip).arg("-C").arg(&engine);
+        let status = hidden(tar).status().map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&zip);
         if !status.success() {
-            return Err("Could not unpack the speech engine.".into());
+            return Err("Could not unpack my ears (the speech engine).".into());
         }
         find_in(&engine, "whisper-server.exe")
     }
     #[cfg(not(windows))]
     {
-        let _ = dir;
+        let _ = (dir, on_progress);
         Err("The speech engine is not installed. On macOS: brew install whisper-cpp".into())
     }
 }

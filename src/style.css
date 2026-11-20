@@ -101,24 +101,34 @@ canvas#stage {
   margin: 0;
 }
 
-/* Words fade in one by one. */
+/* Letters pop in one by one with the status text's spring (ch-in), staggered by --d (bubble.ts).
+   A word is one unbreakable box, so lines still wrap between words. */
 .bubble .w {
-  opacity: 0;
-  filter: blur(3px);
-  transition:
-    opacity 320ms ease,
-    filter 320ms ease;
+  display: inline-block;
+  white-space: pre;
 }
 
-.bubble .w.on {
+.bubble .w .c {
+  display: inline-block;
+  white-space: pre;
+  opacity: 0;
+}
+
+.bubble .text.on .c {
   opacity: 1;
-  filter: none;
+  animation: ch-in 460ms var(--spring) var(--d, 0ms) backwards;
 }
 
-.bubble .text.swap .w {
+.bubble .text.swap .c {
   opacity: 0;
-  filter: blur(2px);
-  transition-duration: 130ms;
+  animation: none;
+  transition: opacity 130ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble .text.on .c {
+    animation: none;
+  }
 }
 
 .bubble .more {
@@ -305,6 +315,22 @@ canvas#stage {
 }
 
 .pill.show.leaving #pill-text .ch {
+  animation: ch-out 260ms cubic-bezier(0.4, 0, 1, 1) calc(var(--i) * 18ms) forwards;
+}
+
+/* A number after the label (download %): only its digits change, at a fixed width per digit so
+   the label does not shift. It comes in after the letters and leaves with them. */
+#pill-text .count {
+  display: inline-block;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill.show #pill-text .count {
+  animation: ch-in 460ms var(--spring) calc(var(--i) * 32ms) backwards;
+}
+
+.pill.show.leaving #pill-text .count {
   animation: ch-out 260ms cubic-bezier(0.4, 0, 1, 1) calc(var(--i) * 18ms) forwards;
 }
 

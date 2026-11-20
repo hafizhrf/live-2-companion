@@ -59,7 +59,136 @@ fn open(data_dir: &Path) -> rusqlite::Result<Connection> {
          END;
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);",
     )?;
+    migrate(&db, &dir)?;
     Ok(db)
+}
+
+/// Schema version (`PRAGMA user_version`) this build expects.
+const SCHEMA_VERSION: i64 = 1;
+
+/// Bring an older database up to date. The app and the MCP server may both open it, so the
+/// check is repeated inside a write transaction.
+fn migrate(db: &Connection, dir: &Path) -> rusqlite::Result<()> {
+    let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    if version(db)? >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    // A copy of the old database first (consistent, also with the WAL), unless it is empty.
+    let rows: i64 = db.query_row("SELECT count(*) FROM messages", [], |r| r.get(0))?;
+    let backup = dir.join("memory.db.bak");
+    if rows > 0 && !backup.exists() {
+        db.execute("VACUUM INTO ?1", [backup.display().to_string()])?;
+    }
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| {
+        if version(db)? >= 1 {
+            return Ok(());
+        }
+        // v1: each message's language (Indonesian / English), and a trigram index so Indonesian
+        // words are found inside their affixed forms ("makan" in "dimakan", "makanannya").
+        let has_lang = db.prepare("SELECT lang FROM messages LIMIT 0").is_ok();
+        if !has_lang {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN lang TEXT NOT NULL DEFAULT ''")?;
+        }
+        let old: Vec<(i64, String)> = db
+            .prepare("SELECT id, text FROM messages WHERE lang = ''")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut set = db.prepare("UPDATE messages SET lang = ?1 WHERE id = ?2")?;
+        for (id, text) in old {
+            set.execute(params![detect_lang(&text), id])?;
+        }
+        db.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS messages_tri USING fts5(
+                 text, content = 'messages', content_rowid = 'id', tokenize = 'trigram'
+             );
+             INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');
+             CREATE TRIGGER IF NOT EXISTS messages_ai_tri AFTER INSERT ON messages BEGIN
+                 INSERT INTO messages_tri (rowid, text) VALUES (new.id, new.text);
+             END;
+             PRAGMA user_version = 1;",
+        )
+    })();
+    match result {
+        Ok(()) => db.execute_batch("COMMIT"),
+        Err(e) => {
+            let _ = db.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- language
+
+/// Small, frequent words that tell Indonesian and English apart (casual Indonesian included).
+const ID_WORDS: &[&str] = &[
+    "yang", "dan", "aku", "saya", "kamu", "gak", "nggak", "ngga", "enggak", "tidak", "apa", "ini",
+    "itu", "bisa", "tolong", "dong", "sih", "kok", "udah", "sudah", "belum", "mau", "buat", "untuk",
+    "gimana", "bagaimana", "kenapa", "mengapa", "di", "ke", "dari", "ya", "juga", "lagi", "ada",
+    "jadi", "karena", "kalau", "kalo", "banget", "aja", "saja", "deh", "nih", "tuh", "dengan",
+    "sama", "kita", "kami", "mereka", "akan", "harus", "coba", "terus", "tapi", "atau", "berapa",
+    "siapa", "kapan", "mana", "makasih", "kasih", "nya", "pas", "abis", "habis", "lho", "kan",
+    // Short commands ("kecilin dikit", "lagu berikutnya") have few function words.
+    "lagu", "putar", "puter", "lanjut", "lanjutin", "kecilin", "gedein", "kerasin", "pelanin",
+    "matiin", "nyalain", "ganti", "suara", "dikit", "jeda", "berikutnya", "sebelumnya",
+];
+const EN_WORDS: &[&str] = &[
+    "the", "a", "an", "is", "are", "was", "were", "what", "how", "why", "you", "i", "my", "to",
+    "of", "and", "in", "on", "it", "this", "that", "can", "do", "does", "for", "with", "please",
+    "me", "your", "be", "have", "will", "just", "so", "but", "not", "im", "its", "there", "about",
+];
+
+/// "id" when the text reads as Indonesian, else "en" (a word count, no model).
+pub fn detect_lang(text: &str) -> &'static str {
+    let (mut id, mut en) = (0, 0);
+    for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let w = w.to_lowercase();
+        if ID_WORDS.contains(&w.as_str()) {
+            id += 1;
+        }
+        if EN_WORDS.contains(&w.as_str()) {
+            en += 1;
+        }
+    }
+    if id > en { "id" } else { "en" }
+}
+
+/// The root-ish part of an Indonesian word for substring search: particles, possessives and
+/// common affixes cut off ("makanannya" → "makan", "dimakan" → "makan", "menulis" → "ulis",
+/// which still sits inside "tulis"). None when nothing was cut or too little is left.
+fn id_stem(word: &str) -> Option<String> {
+    let mut w = word.to_lowercase();
+    let original = w.clone();
+    let strip_suffix = |w: &mut String, s: &str| {
+        if w.len() >= s.len() + 4 && w.ends_with(s) {
+            w.truncate(w.len() - s.len());
+            true
+        } else {
+            false
+        }
+    };
+    for s in ["lah", "kah", "pun"] {
+        if strip_suffix(&mut w, s) {
+            break;
+        }
+    }
+    for s in ["nya", "ku", "mu"] {
+        if strip_suffix(&mut w, s) {
+            break;
+        }
+    }
+    for s in ["kan", "an"] {
+        if strip_suffix(&mut w, s) {
+            break;
+        }
+    }
+    for p in ["meng", "meny", "mem", "men", "me", "peng", "peny", "pem", "pen", "pe", "ber", "ter", "per", "di", "ke", "se"] {
+        if w.len() >= p.len() + 4 && w.starts_with(p) {
+            w.drain(..p.len());
+            break;
+        }
+    }
+    (w != original && w.chars().count() >= 4).then_some(w)
 }
 
 /// One archived message.
@@ -78,9 +207,10 @@ pub fn archive(data_dir: &Path, messages: &[Message]) {
     let result = open(data_dir).and_then(|mut db| {
         let tx = db.transaction()?;
         for m in messages.iter().filter(|m| !m.text.trim().is_empty()) {
+            let text = clip(m.text.trim(), ARCHIVE_CHARS);
             tx.execute(
-                "INSERT INTO messages (session, ts, role, job, text) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![m.session, m.ts_ms as i64, m.role, m.job, clip(m.text.trim(), ARCHIVE_CHARS)],
+                "INSERT INTO messages (session, ts, role, job, text, lang) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![m.session, m.ts_ms as i64, m.role, m.job, text, detect_lang(&text)],
             )?;
         }
         tx.commit()
@@ -123,8 +253,30 @@ fn fts_query(query: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" OR "))
 }
 
+/// The same words (and their Indonesian stems) as substrings for the trigram index, which finds
+/// a word inside affixed forms. Trigrams need at least 3 characters.
+fn trigram_query(query: &str) -> Option<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for w in query.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).take(12) {
+        let w = w.to_lowercase();
+        if let Some(stem) = id_stem(&w) {
+            terms.push(stem);
+        }
+        terms.push(w);
+    }
+    terms.dedup();
+    (!terms.is_empty()).then(|| terms.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" OR "))
+}
+
+/// The message last written by the user (for the conversation language in Auto mode).
+pub fn last_user_text(data_dir: &Path) -> Option<String> {
+    let db = open(data_dir).ok()?;
+    db.query_row("SELECT text FROM messages WHERE role = 'user' ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).ok()
+}
+
 /// Full-text search over everything ever said; best matches first, each with the message before
-/// and after it for context. No LLM involved.
+/// and after it for context. No LLM involved. Whole-word hits rank first; substring hits
+/// (Indonesian affixes, parts of words) fill up the rest.
 pub fn search(data_dir: &Path, query: &str, limit: usize) -> rusqlite::Result<Vec<Vec<Message>>> {
     let Some(q) = fts_query(query) else { return Ok(Vec::new()) };
     let db = open(data_dir)?;
@@ -132,8 +284,26 @@ pub fn search(data_dir: &Path, query: &str, limit: usize) -> rusqlite::Result<Ve
         "SELECT m.id, m.session FROM messages_fts f JOIN messages m ON m.id = f.rowid
          WHERE messages_fts MATCH ?1 ORDER BY bm25(messages_fts) LIMIT ?2",
     )?;
-    let hits: Vec<(i64, String)> =
+    let mut hits: Vec<(i64, String)> =
         stmt.query_map(params![q, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    if hits.len() < limit {
+        if let Some(tq) = trigram_query(query) {
+            let mut tri = db.prepare(
+                "SELECT m.id, m.session FROM messages_tri t JOIN messages m ON m.id = t.rowid
+                 WHERE messages_tri MATCH ?1 ORDER BY bm25(messages_tri) LIMIT ?2",
+            )?;
+            let more: Vec<(i64, String)> =
+                tri.query_map(params![tq, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            for hit in more {
+                if hits.len() >= limit {
+                    break;
+                }
+                if !hits.iter().any(|(id, _)| *id == hit.0) {
+                    hits.push(hit);
+                }
+            }
+        }
+    }
     let mut around = db.prepare(
         "SELECT session, ts, role, job, text FROM messages
          WHERE session = ?1 AND id BETWEEN ?2 - 1 AND ?2 + 1 ORDER BY id",
@@ -250,7 +420,10 @@ pub fn brief(data_dir: &Path, now_ms: u64) -> String {
     let mut out = String::from(
         "\n\n# Your memory\n\nSessions are kept short to save tokens, so you do not see earlier \
          conversations directly. What you know about them is below; use `memory_search` to look \
-         up anything else from the past, and `memory_save` to keep what matters for later.\n",
+         up anything else from the past, and `memory_save` to keep what matters for later.\n\
+         Past conversations are in English and Indonesian: search with keywords in both \
+         languages (e.g. \"birthday ulang tahun\"). Write your notes in English, whatever \
+         language you are talking in.\n",
     );
     let section = |out: &mut String, title: &str, list: Vec<String>| {
         if !list.is_empty() {
@@ -430,11 +603,12 @@ pub fn tool_definitions() -> Vec<Value> {
                 (all past sessions, stored locally). Use it when the user refers to something \
                 from before that is not in this conversation or your notes (\"remember when…\", \
                 \"what was that app I told you about\", \"what did we talk about yesterday\"). \
-                Give a few distinctive words. Returns the best matching messages with what was \
-                said right before and after. Free and instant.",
+                Give a few distinctive words, in English and Indonesian together (the past talk \
+                is in both), e.g. \"cat kucing vet dokter hewan\". Returns the best matching \
+                messages with what was said right before and after. Free and instant.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "query": { "type": "string", "description": "Words to look for." } },
+                "properties": { "query": { "type": "string", "description": "Words to look for, in English and Indonesian." } },
                 "required": ["query"],
                 "additionalProperties": false,
             },
@@ -445,7 +619,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 files (they are shown to you at the start of every session). `user`: who the \
                 user is and what they like (name, job, preferences, routines). `notes`: \
                 anything else worth remembering (their projects, plans, promises, things you \
-                learned). Save durable facts, not chit-chat; keep each entry one short line. \
+                learned). Save durable facts, not chit-chat; keep each entry one short line, in \
+                English (also when you talk in Indonesian). \
                 Actions: add (text), replace (old_text → text), remove (old_text). The files \
                 have a size limit; when full, merge or remove old entries.",
             "inputSchema": {
@@ -564,6 +739,84 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(parse_transcript(&two, "s").len(), 2, "a hidden prompt separates two answers");
+    }
+
+    #[test]
+    fn language_is_detected() {
+        assert_eq!(detect_lang("aku mau nanya, yang tadi udah kedownload dihapus kah?"), "id");
+        assert_eq!(detect_lang("kenapa npm install gagal terus?"), "id");
+        assert_eq!(detect_lang("what's on my screen?"), "en");
+        assert_eq!(detect_lang("Let me look! It's VS Code."), "en");
+        assert_eq!(detect_lang(""), "en");
+    }
+
+    #[test]
+    fn indonesian_words_are_found_inside_affixes() {
+        let dir = temp_dir("affix");
+        archive(&dir, &[
+            msg("a", 1000, "user", "kemarin aku dimarahin karena makanannya kepedesan"),
+            msg("a", 2000, "huohuo", "Aduh… semoga nggak sakit perut ya."),
+            msg("b", 3000, "user", "tolong tuliskan pengingat buat besok"),
+            msg("b", 4000, "huohuo", "I'll remind you tomorrow!"),
+        ]);
+        let first = |q: &str| search(&dir, q, 5).unwrap().first().map(|g| g[0].text.clone());
+        assert_eq!(first("makan").as_deref(), Some("kemarin aku dimarahin karena makanannya kepedesan"));
+        assert_eq!(first("marah").as_deref(), Some("kemarin aku dimarahin karena makanannya kepedesan"));
+        assert_eq!(first("menulis ingat").as_deref(), Some("tolong tuliskan pengingat buat besok"));
+        // Bilingual keywords reach an English message too.
+        assert!(search(&dir, "besok tomorrow", 5).unwrap().iter().any(|g| g.iter().any(|m| m.text.contains("tomorrow"))));
+    }
+
+    #[test]
+    fn old_database_is_migrated_with_a_backup() {
+        let dir = temp_dir("migrate");
+        let mem = super::dir(&dir);
+        std::fs::create_dir_all(&mem).unwrap();
+        {
+            // The schema before v1: no `lang`, no trigram index.
+            let db = Connection::open(mem.join("memory.db")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY, session TEXT NOT NULL, ts INTEGER NOT NULL,
+                     role TEXT NOT NULL, job TEXT NOT NULL DEFAULT 'chat', text TEXT NOT NULL);
+                 CREATE VIRTUAL TABLE messages_fts USING fts5(text, content = 'messages', content_rowid = 'id',
+                     tokenize = 'unicode61 remove_diacritics 2');
+                 CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+                     INSERT INTO messages_fts (rowid, text) VALUES (new.id, new.text); END;
+                 INSERT INTO messages (session, ts, role, text) VALUES ('s', 1, 'user', 'aku suka kucing oren');
+                 INSERT INTO messages (session, ts, role, text) VALUES ('s', 2, 'huohuo', 'Orange cats are the best!');",
+            )
+            .unwrap();
+        }
+        assert_eq!(search(&dir, "kucingnya", 5).unwrap().len(), 1, "old rows are in the new index");
+        assert!(mem.join("memory.db.bak").is_file());
+        let db = open(&dir).unwrap();
+        let langs: Vec<String> =
+            db.prepare("SELECT lang FROM messages ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(langs, ["id", "en"]);
+        assert_eq!(db.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    /// Dev check on a copy of a real database: `L2C_MIGRATE_DATA=<dir with memory/memory.db>
+    /// cargo test migrate_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn migrate_copy() {
+        let data = PathBuf::from(std::env::var("L2C_MIGRATE_DATA").unwrap());
+        let count = |db: &Connection| db.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0)).unwrap();
+        let before = count(&Connection::open(super::dir(&data).join("memory.db")).unwrap());
+        let db = open(&data).unwrap();
+        let langs: Vec<(String, i64)> = db
+            .prepare("SELECT lang, count(*) FROM messages GROUP BY lang")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        println!("rows before {before}, after {}, by language {langs:?}", count(&db));
+        assert_eq!(before, count(&db));
+        for q in ["spotify", "voice suara", "huohuo"] {
+            println!("{q}: {} hits", search(&data, q, 5).unwrap().len());
+        }
     }
 
     /// Dev helper: `L2C_IMPORT_DATA=<app data dir> L2C_IMPORT_SESSION=<id> cargo test reimport -- --ignored`

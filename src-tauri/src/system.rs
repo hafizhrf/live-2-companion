@@ -153,52 +153,64 @@ pub fn parse_command(text: &str) -> Option<Command> {
     None
 }
 
-/// Run a fast-path command; returns her (EN, JP, mood) reply.
-pub fn run_command(cmd: Command) -> (String, String, &'static str) {
-    let ok = |en: String, jp: &str| (en, jp.to_string(), "happy");
+/// Run a fast-path command; returns her (subtitle, JP, mood) reply. `id`: the subtitle in
+/// Indonesian (the conversation language); the JP voice line is the same either way.
+pub fn run_command(cmd: Command, id: bool) -> (String, String, &'static str) {
+    let pick = |en: String, ind: String| if id { ind } else { en };
+    let ok = |text: String, jp: &str| (text, jp.to_string(), "happy");
     let failed = |e: String| {
         eprintln!("[system] {e}");
         (
-            format!("Hmm… I couldn't do that. {e}"),
+            pick(format!("Hmm… I couldn't do that. {e}"), format!("Hmm… aku nggak bisa melakukannya. {e}")),
             "ごめんなさい、うまくできませんでした…".to_string(),
             "sad",
         )
     };
     match cmd {
         Command::SetVolume(n) => match set_volume(n).and_then(|_| if n > 0 { set_muted(false) } else { Ok(()) }) {
-            Ok(()) => ok(format!("Volume set to {n}%."), "音量を変えました。"),
+            Ok(()) => ok(pick(format!("Volume set to {n}%."), format!("Volume jadi {n}%.")), "音量を変えました。"),
             Err(e) => failed(e),
         },
         Command::VolumeBy(d) => match nudge_volume(d) {
-            Ok(n) if d > 0 => ok(format!("A little louder: {n}%."), "少し大きくしました。"),
-            Ok(n) => ok(format!("A little quieter: {n}%."), "少し小さくしました。"),
+            Ok(n) if d > 0 => ok(pick(format!("A little louder: {n}%."), format!("Sedikit lebih keras: {n}%.")), "少し大きくしました。"),
+            Ok(n) => ok(pick(format!("A little quieter: {n}%."), format!("Sedikit lebih pelan: {n}%.")), "少し小さくしました。"),
             Err(e) => failed(e),
         },
         Command::Mute(true) => match set_muted(true) {
-            Ok(()) => ok("Muted. Shh…".into(), "ミュートしました。しーっ…"),
+            Ok(()) => ok(pick("Muted. Shh…".into(), "Udah di-mute. Ssst…".into()), "ミュートしました。しーっ…"),
             Err(e) => failed(e),
         },
         Command::Mute(false) => match set_muted(false) {
-            Ok(()) => ok("Sound's back on!".into(), "音を戻しました！"),
+            Ok(()) => ok(pick("Sound's back on!".into(), "Suaranya udah nyala lagi!".into()), "音を戻しました！"),
             Err(e) => failed(e),
         },
         Command::Media(action) => match media(action) {
             Ok(()) => match action {
-                Media::Next => ok("Next song!".into(), "次の曲です！"),
-                Media::Previous => ok("Going back one song.".into(), "前の曲に戻ります。"),
-                Media::Pause => ok("Paused.".into(), "一時停止しました。"),
-                Media::Play => ok("Playing!".into(), "再生します！"),
-                Media::Toggle => ok("Done!".into(), "はい！"),
+                Media::Next => ok(pick("Next song!".into(), "Lagu berikutnya!".into()), "次の曲です！"),
+                Media::Previous => ok(pick("Going back one song.".into(), "Balik ke lagu sebelumnya.".into()), "前の曲に戻ります。"),
+                Media::Pause => ok(pick("Paused.".into(), "Dijeda dulu.".into()), "一時停止しました。"),
+                Media::Play => ok(pick("Playing!".into(), "Diputar!".into()), "再生します！"),
+                Media::Toggle => ok(pick("Done!".into(), "Sudah!".into()), "はい！"),
             },
             Err(e) => failed(e),
         },
         Command::NowPlaying => match now_playing() {
             Ok(Some(np)) if !np.title.is_empty() => {
-                let by = if np.artist.is_empty() { String::new() } else { format!(" by {}", np.artist) };
-                let state = if np.playing { "" } else { " (paused)" };
-                ok(format!("It's \"{}\"{by}{state}.", np.title), "今流れているのはこの曲です。")
+                let text = if id {
+                    let by = if np.artist.is_empty() { String::new() } else { format!(" dari {}", np.artist) };
+                    let state = if np.playing { "" } else { " (lagi dijeda)" };
+                    format!("Ini \"{}\"{by}{state}.", np.title)
+                } else {
+                    let by = if np.artist.is_empty() { String::new() } else { format!(" by {}", np.artist) };
+                    let state = if np.playing { "" } else { " (paused)" };
+                    format!("It's \"{}\"{by}{state}.", np.title)
+                };
+                ok(text, "今流れているのはこの曲です。")
             }
-            Ok(_) => ok("Nothing seems to be playing right now.".into(), "今は何も流れていないみたいです。"),
+            Ok(_) => ok(
+                pick("Nothing seems to be playing right now.".into(), "Kayaknya lagi nggak ada lagu yang diputar.".into()),
+                "今は何も流れていないみたいです。",
+            ),
             Err(e) => failed(e),
         },
     }

@@ -30,6 +30,8 @@ const SILENT_MAX_MS = 9000;
 const SILENT_GAP_MS = 900;
 /** Bytes of the streamed WAV header; anything beyond it is audio. */
 const HEADER_BYTES = 44;
+/** Longest wait, after the stream ended, for chunks still on their way to the page. */
+const DELIVERY_TIMEOUT_MS = 5000;
 
 let nextStreamId = 1;
 
@@ -57,7 +59,13 @@ class Download {
       this.notify();
     });
     try {
-      await invoke("tts_stream", { id: this.id, text: this.text, channel, cache: this.cache });
+      const total = await invoke<number>("tts_stream", { id: this.id, text: this.text, channel, cache: this.cache });
+      // The command can return before its larger chunks arrive (a line read from disk is sent
+      // all at once): without this wait the line looked silent and showed only its subtitle.
+      const deadline = performance.now() + DELIVERY_TIMEOUT_MS;
+      while (this.bytes < total && performance.now() < deadline) {
+        await Promise.race([this.changed(), sleep(deadline - performance.now())]);
+      }
     } catch (err) {
       console.warn("[voice]", err);
     }

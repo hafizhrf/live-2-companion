@@ -151,19 +151,27 @@ async fn tts_stream(
     text: String,
     channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
     cache: Option<bool>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     use std::sync::atomic::Ordering;
     tauri::async_runtime::spawn_blocking(move || {
+        let _live = app.state::<Tts>().live_stream(); // background pre-rendering waits meanwhile
+        let mut sent = 0u64;
         let mut on_chunk = |bytes: &[u8]| {
-            id >= TTS_CANCEL_BELOW.load(Ordering::SeqCst)
-                && channel.send(tauri::ipc::InvokeResponseBody::Raw(bytes.to_vec())).is_ok()
+            let ok = id >= TTS_CANCEL_BELOW.load(Ordering::SeqCst)
+                && channel.send(tauri::ipc::InvokeResponseBody::Raw(bytes.to_vec())).is_ok();
+            if ok {
+                sent += bytes.len() as u64;
+            }
+            ok
         };
         // Ready-made lines (fixed text) are kept on disk after their first synthesis.
         if cache == Some(true) {
-            app.state::<Tts>().synthesize_cached(&app, &text, &mut on_chunk)
+            app.state::<Tts>().synthesize_cached(&app, &text, &mut on_chunk)?;
         } else {
-            app.state::<Tts>().synthesize(&app, &text, &mut on_chunk)
+            app.state::<Tts>().synthesize(&app, &text, &mut on_chunk)?;
         }
+        // The page may get large chunks after this returns: it waits until it has them all.
+        Ok(sent)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -197,6 +205,18 @@ fn spotify_disconnect(app: AppHandle) -> Result<(), String> {
     app.state::<ConfigState>().update(|c| c.spotify.connected = false);
     app.state::<Brain>().restart_for_new_settings(&app);
     Ok(())
+}
+
+/// The language of her subtitles right now ("en" / "id"), for the widget's ready-made lines.
+#[tauri::command]
+fn subtitle_language(app: AppHandle) -> &'static str {
+    brain::subtitle_language(&app)
+}
+
+/// Record her ready-made lines in the background (her reserved voice, played from disk).
+#[tauri::command]
+fn tts_prerender(app: AppHandle, texts: Vec<String>) {
+    Tts::prerender(&app, texts);
 }
 
 #[tauri::command]
@@ -544,6 +564,8 @@ pub fn run() {
             voice_setup::voice_setup_check_dir,
             voice_setup::voice_setup_use_existing,
             voice_setup::startup_guide,
+            listen::listen_setup_status,
+            listen::listen_setup_start,
             claude_check::claude_check,
             claude_check::claude_login,
             claude_check::claude_install,
@@ -554,6 +576,8 @@ pub fn run() {
             translate::translate_state,
             translate::translate_close,
             tts_cancel,
+            tts_prerender,
+            subtitle_language,
             tts_set,
             brain_attach_screen,
             brain_clear_attachment,
