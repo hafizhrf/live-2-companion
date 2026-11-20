@@ -169,16 +169,16 @@ the webview only draws. Goal: use Claude as little as possible. Planned order:
 - [x] One-shot vision call (`claude -p`, own tiny system prompt, no tools, no session — never her chat session; Sonnet by default, Settings → Translate: model + target language) returns JSON boxes in image pixels (the image is sent at ≤1568 px with its size stated; normalized 0–1000 boxes came back inconsistent in a test, pixels were accurate), mapped back to screen px. Test page: 3 blocks incl. vertical text, 5 s, ≈1.9k prompt tokens, $0.009
 - [x] Transparent, click-through, always-on-top overlay window with a white bubble per text block (font fitted to the box, narrow vertical boxes widened), excluded from capture (Windows `WDA_EXCLUDEFROMCAPTURE`, macOS `NSWindowSharingNone`); Esc closes it; it closes by itself when the content underneath changes (scroll / page turn: ≥30% of a 24×24 grid changed)
 - [x] Re-translate on demand: the hotkey while the overlay is open translates the same area afresh (next page) without selecting again; usage logged as job "translate". Not done: automatic re-translation on page change (would spend quota on every page turn)
-- [ ] v2: local text-box detection + Japanese manga OCR on the Legion GPU for pixel-accurate boxes (the LLM only translates)
+- [ ] v2 (Windows + NVIDIA, optional): a local sidecar like the voice engine, reusing what [MangaTranslator](https://github.com/meangrinch/MangaTranslator) (Apache-2.0) uses — YOLO / RT-DETR bubble + text detection and Manga OCR — for pixel-accurate boxes; Claude then only translates text (no image, far cheaper). Its CLI renders finished images and has no documented JSON output, so take the models, not the app
 - [ ] Translation backend selectable (agy/Gemini or Codex vision by default; Claude only if chosen), see 5g
 
 **5c — Voice input**
-- [ ] Mic capture in Rust (`cpal`); push-to-talk = hold a hotkey (global shortcut press/release)
-- [ ] Local speech-to-text: Whisper (whisper.cpp, CUDA on the Legion; small model on CPU for macOS dev); VAD trims silence
-- [ ] Spoken text goes to the brain like a typed question; listening / transcribing shown in her status pill
-- [ ] Whisper unloaded on Gaming Mode and after idle (VRAM budget: Whisper ~1.5 GB + GPT-SoVITS ~2.2 GB on 8 GB)
-- [ ] macOS: microphone permission (`NSMicrophoneUsageDescription`)
-- [ ] Spoken questions follow the same routing as typed ones (5g): simple commands never reach an LLM
+- [x] Mic capture in Rust (`cpal`, default input, mono) in [listen.rs](src-tauri/src/listen.rs); push-to-talk = hold Cmd/Ctrl+Shift+H (press starts, release sends; max 60 s). Silence trimmed (energy gate), resampled to 16 kHz
+- [~] Local speech-to-text: whisper.cpp `whisper-server` as a local sidecar (no compiling in the app): Windows downloads the official build on first use (CUDA when `nvidia-smi` works), macOS uses Homebrew's `whisper-cpp`; model `ggml-<name>.bin` downloaded once (Windows: small, macOS: base); Settings → Voice input (on/off, model, language). Unit-tested (trim, resample, WAV, transcript cleanup), Windows compile-checked. **Not yet run end to end**: Homebrew was still building whisper.cpp from source on this Intel Mac
+- [x] Spoken text goes to the brain like a typed question (fast-path commands included); "Listening…" / "Transcribing…" / "Getting my ears ready…" in her status text
+- [x] Whisper engine stopped on Gaming Mode and after 5 idle minutes (VRAM budget: Whisper small ~0.9 GB + GPT-SoVITS ~2.2 GB on 8 GB)
+- [x] macOS: microphone permission (`NSMicrophoneUsageDescription` in src-tauri/Info.plist)
+- [x] Spoken questions follow the same routing as typed ones: simple commands never reach an LLM (5g will add the backend choice)
 
 **5d — Dictation & helping coding agents**
 - [ ] Dictation mode: speech → text typed into the focused window (`SendInput` Unicode; macOS CGEvent + Accessibility permission), preview in the bubble before Enter

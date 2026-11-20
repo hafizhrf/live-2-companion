@@ -28,6 +28,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 sha2 = "0.10"
 getrandom = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+cpal = "0.18.2"
 
 # Spotlight-like palette on macOS: a non-activating NSPanel can take keyboard focus even though
 # the app has no Dock icon (Accessory policy) and never becomes the active app.

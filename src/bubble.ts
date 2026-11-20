@@ -172,6 +172,14 @@ export class Bubble {
     this.updatePill();
   }
 
+  /** Voice input (listen.rs): "Listening…" while the key is held, then "Transcribing…". */
+  ear(label: string | null): void {
+    this.earLabel = label;
+    this.updatePill();
+  }
+
+  private earLabel: string | null = null;
+
   /** The voice for the next line is not ready yet: keep showing that she is busy. */
   voiceLoading(on: boolean): void {
     this.voiceBusy = on;
@@ -201,7 +209,7 @@ export class Bubble {
    * up, and leave one by one; a new label waits until the old letters have left.
    */
   private updatePill(): void {
-    let label = this.brainLabel ?? (this.voiceBusy ? "Thinking" : null);
+    let label = this.earLabel ?? this.brainLabel ?? (this.voiceBusy ? "Thinking" : null);
     if (label && label.length > PILL_MAX_CHARS) label = `${label.slice(0, PILL_MAX_CHARS - 1)}…`;
     if (label === this.pillLabel) return;
     const leaving = this.pillLabel !== null;

@@ -347,6 +347,13 @@ async function boot(): Promise<void> {
     const lines = greetingLines(payload.awaySecs);
     eggSay(lines, lines === LINES.greetNight ? "sleepy" : "happy");
   });
+  // Voice input: her status text while she listens to / transcribes the user (listen.rs).
+  const EAR: Record<string, string> = {
+    listening: "Listening…",
+    transcribing: "Transcribing…",
+    downloading: "Getting my ears ready…",
+  };
+  await listen<{ state: string }>("listen:state", ({ payload }) => bubble.ear(EAR[payload.state] ?? null));
   // Ready-made idle chatter (idle.chatterSource = ready): about the app in front, or care.
   await listen<{ kind: string }>("easter:chatter", ({ payload }) => {
     const lines = chatterLines(payload.kind);

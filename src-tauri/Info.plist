@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Merged into the app bundle by Tauri. Voice input (listen.rs) records only while the
+       push-to-talk key is held, and transcribes on this Mac. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Huohuo listens while you hold the talk key, so you can speak to her. Speech is transcribed on this Mac.</string>
+</dict>
+</plist>

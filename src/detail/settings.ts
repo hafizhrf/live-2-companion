@@ -9,7 +9,7 @@ import { claudeRow, type ClaudeStatus } from "./welcome";
 /** The parts of config.json the settings touch (camelCase, as stored). */
 interface Config {
   window: { height: number };
-  hotkeys: { gamingMode: string; chat: string; look: string; snip: string; translate: string };
+  hotkeys: { gamingMode: string; chat: string; look: string; snip: string; translate: string; pushToTalk: string };
   gaming: { autoDetect: boolean; anyFullscreen: boolean; gameExes: string[]; ignoreExes: string[] };
   render: { maxFps: number; props: Record<string, boolean> };
   brain: {
@@ -44,6 +44,7 @@ interface Config {
   palette: { position: "top" | "bottom" };
   spotify: { clientId: string };
   translate: { model: string; language: string };
+  listen: { enabled: boolean; model: string; language: string };
 }
 
 type RemarkSource = "ready" | "ai" | "aiScreen";
@@ -433,12 +434,56 @@ const SECTIONS: Section[] = [
       },
       {
         kind: "shortcut",
+        label: "Talk to her (hold)",
+        desc: "Hold, speak, let go: she hears it like a typed message.",
+        get: (c) => c.hotkeys.pushToTalk,
+        set: (v) => ({ hotkeys: { pushToTalk: v } }),
+      },
+      {
+        kind: "shortcut",
         label: "Translate an area",
         desc: "Select text (manga, a game…) and she covers it with a translation. Press again for the next page; Esc closes it.",
         get: (c) => c.hotkeys.translate,
         set: (v) => ({ hotkeys: { translate: v } }),
       },
       { kind: "shortcut", label: "Gaming Mode / Hide", get: (c) => c.hotkeys.gamingMode, set: (v) => ({ hotkeys: { gamingMode: v } }) },
+    ],
+  },
+  {
+    title: "Voice input",
+    rows: [
+      {
+        kind: "toggle",
+        label: "Talk with the microphone",
+        desc: "Speech is turned into text on this computer (Whisper); nothing is uploaded. The first time downloads the speech model.",
+        get: (c) => c.listen.enabled,
+        set: (v) => ({ listen: { enabled: v } }),
+      },
+      {
+        kind: "choice",
+        label: "Speech model",
+        desc: "Bigger understands more but takes longer. Small suits a GPU; Base is fine on a laptop CPU.",
+        options: [
+          { value: "tiny", label: "Tiny (75 MB)" },
+          { value: "base", label: "Base (142 MB)" },
+          { value: "small", label: "Small (466 MB)" },
+          { value: "medium", label: "Medium (1.5 GB)" },
+        ],
+        get: (c) => c.listen.model,
+        set: (v) => ({ listen: { model: v } }),
+      },
+      {
+        kind: "choice",
+        label: "You speak",
+        options: [
+          { value: "auto", label: "Detect automatically" },
+          { value: "id", label: "Indonesian" },
+          { value: "en", label: "English" },
+          { value: "ja", label: "Japanese" },
+        ],
+        get: (c) => c.listen.language,
+        set: (v) => ({ listen: { language: v } }),
+      },
     ],
   },
   {

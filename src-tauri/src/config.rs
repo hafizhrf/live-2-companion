@@ -44,6 +44,8 @@ pub struct HotkeyCfg {
     pub snip: String,
     /// Translate an area of the screen in place (again: the same area afresh).
     pub translate: String,
+    /// Hold to talk to her (voice input).
+    pub push_to_talk: String,
 }
 
 impl Default for HotkeyCfg {
@@ -54,6 +56,7 @@ impl Default for HotkeyCfg {
             look: "CmdOrCtrl+Shift+L".into(),
             snip: "CmdOrCtrl+Shift+S".into(),
             translate: "CmdOrCtrl+Shift+Y".into(),
+            push_to_talk: "CmdOrCtrl+Shift+H".into(),
         }
     }
 }
@@ -270,6 +273,30 @@ pub struct PaletteCfg {
 }
 
 /// Idle chatter: a short spontaneous line now and then (see idle.rs).
+/// Voice input (listen.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ListenCfg {
+    pub enabled: bool,
+    /// Whisper model: tiny / base / small / medium (bigger = better, slower; small on a GPU).
+    pub model: String,
+    /// Spoken language code ("auto", "id", "en", "ja"…).
+    pub language: String,
+    /// Explicit `whisper-server` path; found automatically when empty.
+    pub server_path: Option<String>,
+}
+
+impl Default for ListenCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            model: if cfg!(windows) { "small".into() } else { "base".into() },
+            language: "auto".into(),
+            server_path: None,
+        }
+    }
+}
+
 /// Translating an area of the screen (translate.rs).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -355,6 +382,7 @@ pub struct Config {
     pub palette: PaletteCfg,
     pub spotify: SpotifyCfg,
     pub translate: TranslateCfg,
+    pub listen: ListenCfg,
 }
 
 pub struct ConfigState {

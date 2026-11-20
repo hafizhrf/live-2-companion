@@ -22,6 +22,7 @@ pub fn spawn(app: AppHandle) {
                 let config = app.state::<ConfigState>();
                 config.flush();
                 app.state::<crate::brain::Brain>().reap_idle(&app);
+                app.state::<crate::listen::Listen>().reap_idle();
                 let gaming = config.snapshot().gaming;
                 let interval = Duration::from_millis(gaming.poll_ms.max(500));
                 let hib = app.state::<Hibernation>();

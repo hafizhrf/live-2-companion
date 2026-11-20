@@ -5,6 +5,7 @@ mod config;
 mod gamedetect;
 mod hibernate;
 mod idle;
+mod listen;
 mod mcp;
 mod memory;
 mod protocol;
@@ -340,15 +341,17 @@ enum Hotkey {
     Look,
     Snip,
     Translate,
+    PushToTalk,
 }
 
-fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 5] {
+fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 6] {
     [
         (Hotkey::GamingMode, cfg.hotkeys.gaming_mode.as_str()),
         (Hotkey::Chat, cfg.hotkeys.chat.as_str()),
         (Hotkey::Look, cfg.hotkeys.look.as_str()),
         (Hotkey::Snip, cfg.hotkeys.snip.as_str()),
         (Hotkey::Translate, cfg.hotkeys.translate.as_str()),
+        (Hotkey::PushToTalk, cfg.hotkeys.push_to_talk.as_str()),
     ]
 }
 
@@ -412,7 +415,7 @@ fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
                 let _ = app.emit("brain:notice", json!({ "text": e }));
             }
         }
-        Hotkey::GamingMode => {}
+        Hotkey::GamingMode | Hotkey::PushToTalk => {}
     });
 }
 
@@ -440,6 +443,15 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    // Push-to-talk listens while held: it needs the release too.
+                    let talk = app.state::<ConfigState>().snapshot().hotkeys.push_to_talk;
+                    if talk.parse::<Shortcut>().ok().as_ref() == Some(shortcut) {
+                        match event.state() {
+                            ShortcutState::Pressed => app.state::<listen::Listen>().press(app),
+                            ShortcutState::Released => app.state::<listen::Listen>().release(app),
+                        }
+                        return;
+                    }
                     if event.state() == ShortcutState::Pressed {
                         on_hotkey(app, shortcut);
                     }
@@ -456,6 +468,7 @@ pub fn run() {
             app.manage(Geometry::default());
             app.manage(Brain::new());
             app.manage(usage::Usage::default());
+            app.manage(listen::Listen::default());
             app.manage(Tts::new());
             app.manage(voice_setup::VoiceSetup::default());
             let hibernation = Hibernation::new();
@@ -463,6 +476,7 @@ pub fn run() {
             hibernation.register(Arc::new(window::WindowService));
             hibernation.register(Arc::new(brain::BrainService));
             hibernation.register(Arc::new(tts::TtsService));
+            hibernation.register(Arc::new(listen::ListenService));
             app.manage(hibernation);
 
             tray::create(&handle)?;
