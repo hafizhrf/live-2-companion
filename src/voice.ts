@@ -22,6 +22,12 @@ export const tts = {
 
 /** Longest wait for a line's first audio (the first one may include loading the model). */
 const FIRST_AUDIO_TIMEOUT_MS = 45_000;
+/** Without a voice she still "talks": this long per character of the subtitle… */
+const SILENT_MS_PER_CHAR = 65;
+const SILENT_MIN_MS = 800;
+const SILENT_MAX_MS = 9000;
+/** …and pauses this long before the next line, so it can be read. */
+const SILENT_GAP_MS = 900;
 /** Bytes of the streamed WAV header; anything beyond it is audio. */
 const HEADER_BYTES = 44;
 
@@ -69,6 +75,40 @@ class Download {
   }
 }
 
+/**
+ * Lip-sync without audio (voice off or muted): a syllable-like rhythm for as long as she "says"
+ * a line, so she still moves her mouth while the subtitle appears.
+ */
+class SilentMouth {
+  private until = 0;
+  private mouth = 0;
+  private target = 0;
+  private nextSyllable = 0;
+
+  speak(ms: number): void {
+    this.until = performance.now() + ms;
+  }
+
+  stop(): void {
+    this.until = 0;
+  }
+
+  /** Mouth openness 0..1 (call once per frame). */
+  value(): number {
+    const now = performance.now();
+    if (now >= this.until) {
+      this.target = 0;
+    } else if (now >= this.nextSyllable) {
+      // A syllable every ~90–170 ms, now and then a short close (consonants, word gaps).
+      this.target = Math.random() < 0.2 ? 0.05 : 0.35 + Math.random() * 0.55;
+      this.nextSyllable = now + 90 + Math.random() * 80;
+    }
+    // Open fast, close a little slower (like the audio-driven mouth).
+    this.mouth += (this.target - this.mouth) * (this.target > this.mouth ? 0.5 : 0.35);
+    return this.mouth;
+  }
+}
+
 /** A spoken line, or a mood change that takes effect right before the next line. */
 type Item = { kind: "line"; line: Say; download: Download | null } | { kind: "mood"; mood: string };
 
@@ -80,6 +120,7 @@ export class Voice {
   /** Streams run one after another (the engine works on one sentence at a time anyway). */
   private downloads: Promise<void> = Promise.resolve();
   private readonly player = new PcmPlayer();
+  private readonly silent = new SilentMouth();
   /** Learned speaking rate, to pace the subtitle before a line's total length is known. */
   private msPerChar = 170;
   /** Applies a mood (expression/face/motion) at the moment its line starts. */
@@ -106,7 +147,7 @@ export class Voice {
 
   /** Mouth openness 0..1 for lip-sync (call once per frame). */
   mouthOpen(): number {
-    return this.player.mouthOpen();
+    return Math.max(this.player.mouthOpen(), this.silent.value());
   }
 
   /** Queue a line. Its stream starts as soon as the previous line's stream has finished. */
@@ -141,6 +182,7 @@ export class Voice {
     this.running = false;
     void invoke("tts_cancel", { below: nextStreamId });
     this.player.stopAll();
+    this.silent.stop();
   }
 
   private async pump(): Promise<void> {
@@ -173,8 +215,12 @@ export class Voice {
       this.bubble.voiceLoading(false);
     }
     if (generation !== this.generation) return;
-    if (!dl || !dl.hasAudio || !this.active) {
-      this.bubble.say(line); // silent subtitle at reading pace
+    if (!this.active) {
+      await this.saySilently(line, generation);
+      return;
+    }
+    if (!dl || !dl.hasAudio) {
+      this.bubble.say(line); // the voice is on but this line has no audio: subtitle only
       return;
     }
 
@@ -205,6 +251,22 @@ export class Voice {
     // Learn her pace from this line for the next subtitle (smoothed).
     const ms = performance.now() - started;
     if (generation === this.generation && ms > 500) this.msPerChar += (ms / jpChars - this.msPerChar) * 0.3;
+  }
+
+  /**
+   * Voice off or muted: she still "says" the line. The subtitle is revealed over a speaking
+   * time, her mouth moves meanwhile, and the next line (with its mood) waits until she is done,
+   * just like with audio.
+   */
+  private async saySilently(line: Say, generation: number): Promise<void> {
+    const text = line.en.trim();
+    if (!text) return;
+    const speakMs = Math.min(Math.max(text.length * SILENT_MS_PER_CHAR, SILENT_MIN_MS), SILENT_MAX_MS);
+    this.bubble.say(line, speakMs);
+    // *Roleplay actions* are narration, not speech: no mouth movement for those alone.
+    if (text.replace(/\*[^*]+\*/g, "").trim()) this.silent.speak(speakMs);
+    await sleep(speakMs + SILENT_GAP_MS);
+    if (generation !== this.generation) this.silent.stop();
   }
 }
 
