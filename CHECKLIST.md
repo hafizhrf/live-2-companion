@@ -1,9 +1,10 @@
 # Live2Companion — Progress Checklist
 
 **Status:** Phase 0 done · Phase 1 verified on macOS · Phase 3 (Claude brain + screen) working on
-macOS and Windows. Phase 2 (voice) done on the Legion. Phase 4 polish is next. Items marked 🔍 still need a
-hands-on check, and items marked 🪟 still need verifying on the Legion.
-**Last updated:** 2026-11-19
+macOS and Windows. Phase 2 (voice) done on the Legion. Phase 4 polish done. Phase 5 (real assistant) is planned,
+starting with the 5f quick wins (token diet), then 5a (system / Spotify control). Items marked 🔍 still need a hands-on check, and items marked 🪟
+still need verifying on the Legion.
+**Last updated:** 2026-11-20
 
 Legend:
 - `[x]` = done and verified
@@ -68,6 +69,7 @@ Gaming Mode / hibernation:
 - [x] Huohuo JP reference clip: first sentence of `VO_JA_Archive_Huohuo_15` (4.9 s), transcript from faster-whisper: 私が一息つくとき、静寂も休憩してる。
 - [x] Rust `TtsService` ([tts.rs](src-tauri/src/tts.rs)): spawns `api_v2.py`, health check, warmed when the widget appears and when a question is sent, Job object so it never outlives the app; registered with hibernation
 - [x] Silent fallback: no voice configured, muted, or any synthesis/playback error → subtitles at reading pace
+- [x] Voice off or muted: she still "says" each line: a speaking time per line (65 ms/char + 0.9 s pause), syllable-like mouth movement meanwhile, and the next line with its mood waits until she is done, like with audio (verified on macOS with a 40-frame sequence: mouth closed while thinking, moving per line, mood change on line 2)
 - [x] Sentence queue ([voice.ts](src/voice.ts)): each `JP:` line is synthesized as it arrives (overlapping playback of the previous one), played in order
 - [x] Streamed synthesis (`tts.streamingMode`, default 2): playback starts with the first chunk. Measured on the RTX 5050 (warm): first audio 0.5–0.6 s (mode 2), 0.3–0.4 s (mode 3) vs 1.7–2.8 s whole-sentence; generation stays ahead of playback, no buffering needed
 - [x] End-to-end first-audio latency in the app (from the `JP:` line arriving) (confirmed by user on Windows)
@@ -112,9 +114,13 @@ Eyes ([screen.rs](src-tauri/src/screen.rs), [mcp.rs](src-tauri/src/mcp.rs)):
 - [ ] Optional passive screen watch (interval-based, **off by default**, uses quota)
 
 UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](src/detail/main.ts)):
-- [x] **Ask palette**: light, at the top center like Cmd+P, opened with `CmdOrCtrl+Shift+Space` or a click on Huohuo. `Enter` sends and closes; `Esc` or a blur closes. On macOS it is a non-activating NSPanel and gets keyboard focus straight from the hotkey (verified).
+- [x] **Ask palette**: light, at the top center like Cmd+P, opened with `CmdOrCtrl+Shift+Space` or a click on Huohuo. `Enter` sends and closes; `Esc` or a blur closes. On macOS it is a non-activating NSPanel and gets keyboard focus straight from the hotkey (verified). It is built hidden and converted before it is ever key: converting a key window broke AppKit's Touch Bar observation, and the resulting exception froze the app's display while WebKit queued frames (55 GB of GPU memory in ~6 min); fixed and verified (open/type/close, right-click menu, no exception, memory flat).
 - [x] **Speech bubble** anchored above her head with a tail. It pops in with a spring, reveals words one by one, glides between lines, and the status pill floats above it (verified with a frame sequence).
 - [x] Bubble size follows the resolution of the display she is on (1080 px tall = 1×)
+- [ ] 🔍 Image paste in the ask palette (`Cmd/Ctrl+V`, same code as the conversation window via [attach.ts](src/attach.ts); the core tags attachments `screenshot` / `image` so every window shows the same label)
+- [x] Images in the conversation window: paste (`Cmd/Ctrl+V`) or Image → native file dialog (attached to the window, in front even when the app is not active). The page decodes it (PNG/JPEG/GIF/WebP/BMP…, HEIC/TIFF on macOS), scales it to ≤ 1568 px and flattens transparency onto white; the core encodes it like a screenshot. One attachment at a time (verified on macOS: paste, picker, and a question about the image answered correctly)
+- [ ] 🪟 Image paste + picker on Windows
+- [x] Conversation window holds up from 340 px (its minimum) to wide: code blocks wrap, tables keep whole words (long code in cells breaks, a still-too-wide table scrolls on its own), blockquote/images/hr styled, scrollbars sized both ways; under 420 px the header/composer buttons go icon-only and the laptop-access menu spans the window; settings controls move under their label when they don't fit and the slider no longer pushes its value out of the card (verified with a stub of the IPC in headless Chromium at 340 / 460 / 640 px)
 - [x] Fix: the word reveal no longer freezes mid-line when the answer finishes while the last line is still appearing
 - [x] Fix: a reply wrapped in a ``` fence (copied from the persona example) is still parsed as protocol instead of all going to detail
 - [x] Bubble "Details ›" (clickable) → conversation window (confirmed by user on Windows)
@@ -125,7 +131,7 @@ UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](s
 - [x] Permission approval: `--permission-prompts host --permission-prompt-tool stdio`; `can_use_tool` requests become an Allow / Deny card above her head and in the conversation window (verified allow + deny on the CLI); auto-deny after 2 min; deny rules still refuse without asking
 - [x] Settings tab in the conversation window (gear): general, Gaming Mode lists, Claude models/effort/folders, voice (volume, speed, response speed, engine + reference, test), appearance (size, FPS, pillow), shortcut recorder, start with Windows; saves on change and applies live
 - [x] Start with Windows (HKCU Run key; installed app only)
-- [x] Multi-monitor support: remembers the monitor + position relative to it (physical px, mixed scaling), falls back to the primary monitor, Reset position uses the current monitor; bubble/pill/resize clamp to the visible area
+- [x] Multi-monitor support: remembers the monitor + position relative to it (physical px, mixed scaling), falls back to the primary monitor, Reset position uses the current monitor; bubble/pill/resize clamp to the visible area (macOS: the window position comes from the core, since WKWebView's `window.screenX` is not the real position; verified at the right screen edge)
 - [x] Idle chatter: one short line after 5 min of quiet (configurable) while the user is at the PC (time + active window title, Fast mode, no tools); hidden prompt; tray toggle
 - [x] Windows installer: per-user NSIS setup (`tauri.windows.conf.json`)
 - [x] Tray shows hibernation: grey icon with a moon badge, tooltip with the reason
@@ -143,6 +149,97 @@ UI ([palette](src/palette/main.ts), [bubble.ts](src/bubble.ts), [conversation](s
 - [x] White "shocked" eyes are always wide open (drowsiness suspended while they show)
 - [x] Pillow ↔ flag never clash: holding the pillow, `scared` hides behind the pillow instead of the flag; while the flag is out (8 s) the pillow is hidden and the pillow hug is skipped
 - [x] Sleepy (drowsiness ≥ 0.6, ~23:00) → she hugs her pillow automatically; back to the user's pillow setting when awake
+
+## Phase 5 — Real assistant (planned)
+Everything here stays in Tauri: the OS work (audio, input, overlays, OCR) runs in the Rust core;
+the webview only draws. Goal: use Claude as little as possible. Planned order:
+5f quick wins → 5a → 5b → 5c → 5d → 5f memory → 5g → 5h → 5e.
+
+**5a — System control (MCP tools in [mcp.rs](src-tauri/src/mcp.rs))**
+- [ ] `set_volume` / `get_volume`: Windows Core Audio (`IAudioEndpointVolume`), macOS `osascript`
+- [ ] `media_control` play/pause/next/previous + now playing: Windows SMTC (`GlobalSystemMediaTransportControlsSessionManager`), media keys as fallback (works with any player)
+- [ ] Spotify Web API (owner has Premium): OAuth Authorization Code + PKCE (no client secret), redirect `http://127.0.0.1/<path>` (loopback IP literal; `localhost` is rejected; port picked at runtime), refresh token stored locally. Tools: search + play a specific track/album/playlist, queue, devices + transfer playback, Spotify volume. Dev Mode limits: owner Premium, 5 users, search returns ≤ 10 results
+- [ ] No active Spotify device → open the Spotify app, wait for it to appear in `/me/player/devices`, transfer playback, then play
+- [ ] Fast path: simple commands ("volume 30", "next", "pause") handled locally without Claude (instant, no quota)
+
+**5b — Manga / foreign-text translation overlay**
+- [ ] Translate hotkey + snip-style area/window selection (reuses screen capture)
+- [ ] Claude vision returns JSON boxes `{x, y, w, h, original, translation}` in image coordinates (mapped back to screen px)
+- [ ] Transparent, click-through, always-on-top overlay window with tidy bubbles over each text block (auto-fit font, vertical text handled), excluded from capture; Esc / scroll / page change clears it
+- [ ] Re-translate on demand (hotkey) or automatically when the page changes (frame diff); cost note: every page uses quota
+- [ ] v2: local text-box detection + Japanese manga OCR on the Legion GPU for pixel-accurate boxes (the LLM only translates)
+- [ ] Translation backend selectable (agy/Gemini or Codex vision by default; Claude only if chosen), see 5g
+
+**5c — Voice input**
+- [ ] Mic capture in Rust (`cpal`); push-to-talk = hold a hotkey (global shortcut press/release)
+- [ ] Local speech-to-text: Whisper (whisper.cpp, CUDA on the Legion; small model on CPU for macOS dev); VAD trims silence
+- [ ] Spoken text goes to the brain like a typed question; listening / transcribing shown in her status pill
+- [ ] Whisper unloaded on Gaming Mode and after idle (VRAM budget: Whisper ~1.5 GB + GPT-SoVITS ~2.2 GB on 8 GB)
+- [ ] macOS: microphone permission (`NSMicrophoneUsageDescription`)
+- [ ] Spoken questions follow the same routing as typed ones (5g): simple commands never reach an LLM
+
+**5d — Dictation & helping coding agents**
+- [ ] Dictation mode: speech → text typed into the focused window (`SendInput` Unicode; macOS CGEvent + Accessibility permission), preview in the bubble before Enter
+- [ ] Claude Code integration via hooks (`Notification` when it needs permission/input): Huohuo says what it is asking; the user answers by voice; she types the answer into that terminal
+- [ ] Never steal focus from the target window while listening/typing; elevated (admin) windows can't receive input (UIPI): tell the user
+
+**5f — Memory & token diet**
+
+Found while planning (why tokens are wasted today): `build_args` ([brain.rs](src-tauri/src/brain.rs))
+passes no `--strict-mcp-config` / `--disable-slash-commands` and runs in `$HOME`, so Huohuo's session
+loads all the user's MCP servers + claude.ai connectors, `~/.claude/CLAUDE.md`, skills, plugins, hooks
+and auto-memory on top of Claude Code's full system prompt; one session is resumed forever (screenshots
+stay in it); greeting + idle chatter go to Claude, and on macOS chatter fires every ~5 min even when
+nobody is there (no idle detection), which also keeps the process from ever being reaped; no usage is
+recorded.
+
+Quick wins (do first):
+- [ ] Usage meter: read `usage` (input / cache read / cache write / output) and cost from each `result` event; per-turn log + Settings → Usage (today, per backend, per job)
+- [ ] Measure the cost of an empty "hi" turn, then trim: `--strict-mcp-config` (only the companion server), `--disable-slash-commands`, own working dir (app data) + `--add-dir` for the home folder, no user CLAUDE.md / auto-memory except in the Inherit profile; measure again
+- [ ] Where her own remarks come from is a setting, separately for the start-up greeting and for idle chatter (Settings → General):
+  - **Ready-made lines** (default, no tokens): a local pool of EN subtitle + JP voice lines, picked by time of day, how long the user was away, and the kind of app in front (coding, browser, music, video, chat, …) from the active window title. Their voice clips are cached on disk after the first synthesis, so they cost no GPU time either
+  - **AI, no screenshot**: today's behaviour (time + active window title, no tools), on the cheapest backend (the local LLM once 5g lands; Fast/Haiku until then)
+  - **AI with screenshot**: she glances at the screen (small image, throwaway session, nothing kept) and comments on it. Costs the most; Settings says so
+- [ ] Hidden turns don't keep the Claude process alive; macOS idle detection so chatter stops when nobody is there (macOS-gated)
+- [ ] Auto mode: Fast turns really run at `low` effort (the process is spawned without `--effort`)
+- [ ] Latency timestamps per turn, logged with the usage meter: input → first token → first sentence → first audio chunk → playback start
+
+Memory (decision: our own SQLite with mem0's approach, not the mem0 library. mem0 OSS would need a
+Python/Node sidecar + Qdrant, makes one LLM call per add with prompts tuned for strong models, and is
+ADD-only, so outdated facts pile up):
+- [ ] Memory DB: local SQLite (bundled `rusqlite`) + FTS5: full transcript archive (stays local), facts (profile, preferences, projects), episode summaries, response cache; optional vectors (`sqlite-vec` + an Ollama embedding model), keyword search by default
+- [ ] MCP tools `memory_search` / `memory_add` in the companion server: every backend pulls memory only when it needs it, instead of getting it injected on every turn
+- [ ] Short sessions instead of one endless one: rotate after an idle gap or a token threshold; summarize the old session into memory (local LLM, never Claude); the new session starts with a small memory brief (≈ 500–800 tokens: last summary + relevant facts)
+- [ ] Recall: hybrid search without an LLM (FTS5 BM25 + optional vectors + recency), small top-k with a score threshold; inject only what fits a token budget; "what did we talk about…" answered from the DB without a big model
+- [ ] Write: "remember this" + single-pass fact extraction per finished session (one batched local-LLM call), hash dedupe, a newer fact supersedes the old one (not stored side by side); Settings → Memory to view, edit, delete, export; screenshots are never stored (text only)
+- [ ] Screen questions in throwaway sessions (`--no-session-persistence`): only the text answer goes to memory; smaller default image (crop to the active window, ~1280 px) unless detail is needed
+- [ ] Response cache for repeated non-personal questions (not for screen / laptop / time-sensitive ones)
+- [ ] Daily Claude budget (soft cap): over it, route elsewhere and say so in the bubble
+
+**5g — Brain switching: Claude / Codex / agy / local LLM**
+- [ ] Backend trait in Rust (`start`, `send(text, image?)`, streamed text + tool status, `done(usage)`, `stop`) feeding the existing `protocol::Parser` + `Brain::apply`; today's Claude code becomes the first adapter
+- [ ] Codex adapter: `codex exec --json` per turn + `exec resume <id>`, `-i` for images, persona as instructions, companion MCP server via `-c mcp_servers…`, sandbox mapped from the laptop-access profile (Safe → read-only, …)
+- [ ] agy adapter (Google Antigravity CLI): `agy -p --output-format stream-json` + conversation resume. Spike first: run it under a pseudo-terminal if stdout is dropped without a TTY (open upstream reports); check the terms for invoking it from another app
+- [ ] Local LLM adapter: Ollama HTTP streaming (configurable small multilingual model), no tools, shortened persona (the parser's plain-text fallback covers format slips), short `keep_alive`, unloaded in Gaming Mode. Legion VRAM: TTS 2.2 GB + Whisper 1.5 GB + 3B model ≈ 6 GB of 8
+- [ ] Router tiers (defaults, editable in Settings → Brain): 0 local rules (commands, memory lookups, canned lines) → 1 local LLM (chatter, greetings, chit-chat, memory housekeeping, intent check) → 2 Codex / agy (general Q&A, web, code questions, vision / manga) → 3 Claude only for laptop actions with approval cards, hard tasks, or when picked. A chip in the palette / composer overrides it per message; extends [route.rs](src-tauri/src/route.rs)
+- [ ] Health check + fallback chain per backend (installed, signed in, limit reached → next backend, with a note in the bubble); all backends share the same memory brief and DB, so switching keeps the context
+
+**5h — Watch-together mode (nonton bareng)**
+
+An event-driven observer around the brain, so she follows a video and comments now and then without
+paying a big model per frame. Needs 5c (Whisper) and 5g (cheap backends).
+- [ ] Two modes: normal screen mode (mostly quiet, answers when asked) and watch mode (follows the video, comments sometimes)
+- [ ] Capture the chosen window at ~1 fps into a ring buffer of the last ~10–15 s (Windows Graphics Capture if xcap is too slow); Huohuo stays excluded from capture
+- [ ] Video audio per application: Windows process loopback (only the player/browser, or everything except Huohuo), macOS ScreenCaptureKit excluding our own audio; small Whisper model → timestamped transcript. Sources kept apart: user mic / video audio / her own voice (never transcribed)
+- [ ] Transcript first: dialogue is the main signal; DRM video (Netflix, Disney+, …) captures as black frames but its audio and subtitles still work
+- [ ] Scheduler (rules, no extra LLM): the user speaking stops her playback and takes priority; no new spontaneous remark while she talks or while a reply is being written (events are merged, not queued); events expire (no late laughs), questions never do; small changes only update the summary; a short remark only after something notable and a quiet stretch; silence is a valid outcome
+- [ ] Context packets instead of "here is a screenshot": rolling summary + timestamped observations + dialogue + her last remark + "comment only if worth it, don't repeat, you may stay silent"; 2–4 small frames only on scene changes
+- [ ] Runs on the cheap path: one-shot calls with the rolling summary (frames never pile up in a session), vision on agy/Gemini or Codex; a local VLM (e.g. Qwen2.5-VL-3B) only after measuring cost/latency and the Legion's dedicated VRAM (GB via `nvidia-smi`, not utilization %)
+- [ ] Watch mode suppresses auto Gaming Mode (a fullscreen video would otherwise hibernate her)
+
+**5e — Later / optional**
+- [ ] Wake word ("Hey Huohuo"): always-on keyword spotter (privacy + CPU cost; off by default)
+- [ ] Deferred: "Huohuo's hands": her own pastel-green cursor on a capture-excluded overlay + computer use (screenshot → click/type steps, user input cancels, app allow-list). Postponed by the user as too advanced for now
 
 ---
 

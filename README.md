@@ -48,8 +48,9 @@ Quit the dev app before starting the installed one: only one instance runs at a 
 | Ask Huohuo | `Cmd+Shift+Space` (macOS) / `Ctrl+Shift+Space` (Windows), or click her. A light palette appears at the top center; `Enter` sends, `Esc` closes. |
 | Show her your screen | `Cmd/Ctrl+Shift+L` (attaches a screenshot to your next question) or the palette's "Screen" chip. You can also just ask "what's on my screen?" and she will look herself. |
 | Snip an area | `Ctrl+Shift+S` / `Cmd+Shift+S`: the screen freezes, drag a rectangle (Esc cancels). The area is attached and the ask palette opens so you can add context before sending. |
+| Show her an image | Paste one (`Cmd/Ctrl+V`) into the ask palette or the conversation window, or click **Image** in the conversation window to pick a file. It goes with your next question (one image at a time; it replaces a pending screenshot). |
 | Answers | Spoken lines appear in her speech bubble. If there is more (code, steps, errors), the bubble shows "Details ›"; click it to open the conversation window. |
-| Voice | She speaks each line in Japanese (GPT-SoVITS, local GPU) with lip-sync while the English subtitle appears. Right-click → Voice: mute / volume. Not set up = silent subtitles. |
+| Voice | She speaks each line in Japanese (GPT-SoVITS, local GPU) with lip-sync while the English subtitle appears. Right-click → Voice: mute / volume. Voice off or muted: she still mouths each line and her expressions follow the lines, with subtitles only. |
 | Fast / Deep | Palette toggle. Fast = Haiku (quick chat), Deep = Opus (code, hard questions). |
 | Laptop access | Conversation window. Safe (default): read files, web, basic system info. Same as my Claude Code settings. Full: run anything (asks for confirmation). |
 | Move | Drag the character |

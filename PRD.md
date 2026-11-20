@@ -106,6 +106,40 @@ full GPU.
   - Restore takes < 3 s, at the same position.
 - **Tray:** the app stays in the tray with an Active / Hibernated icon and status.
 
+### F5. Real assistant (planned, Phase 5)
+All of this stays in Tauri: the OS-level work runs in the Rust core, the webview only draws.
+- **System control:** MCP tools for the system volume and media playback (Windows Core Audio and
+  SMTC), plus the Spotify Web API (owner has Premium; OAuth PKCE with a loopback `127.0.0.1`
+  redirect) to search and play a specific song, queue, and switch devices. Simple commands
+  ("volume 30", "next") are handled locally: instant and without quota.
+- **Translation overlay:** select a manga page or any foreign-language text; Claude vision returns
+  the text boxes and translations; a click-through overlay puts tidy bubbles over the original text.
+  Later, local text detection + manga OCR on the GPU for exact boxes.
+- **Voice input:** push-to-talk (hold a hotkey), mic captured in Rust, local Whisper speech-to-text
+  (GPU on the Legion, unloaded on Gaming Mode). A wake word is optional and off by default.
+- **Dictation & coding agents:** type dictated text into the focused app (preview first), and answer
+  Claude Code's permission questions by voice through its hooks.
+- **Memory & token diet:** a local SQLite memory (full transcript archive, facts, episode summaries,
+  response cache) built the mem0 way without the mem0 library: single-pass fact extraction per session
+  by the local model, newer facts replace old ones, hybrid keyword + optional vector search without an
+  LLM, and MCP tools (`memory_search`, `memory_add`) so any backend pulls memory only when needed. Short sessions that start from a small memory
+  brief replace the one endless session. Huohuo's Claude session is isolated from the user's own
+  Claude Code setup (strict MCP config, no skills/CLAUDE.md), screen questions run in throwaway
+  sessions, and a usage meter plus a daily soft budget show and cap what Claude costs. Her own
+  remarks (start-up greeting, idle chatter) are a setting each: ready-made lines with cached voice
+  (default, free), AI without a screenshot, or AI that glances at the screen.
+- **Brain switching:** one backend interface with adapters for the Claude CLI, the Codex CLI, the
+  Antigravity CLI (`agy`) and a local LLM (Ollama). Default routing keeps Claude for laptop actions
+  and hard tasks only: local rules and the local model handle commands, chatter and memory
+  housekeeping; Codex/agy handle general questions, web and vision (e.g. manga). A chip overrides it
+  per message, a fallback chain covers limits and errors, and every backend shares the same memory.
+- **Watch-together mode:** an event-driven observer (1 fps window buffer, per-application video
+  audio → Whisper transcript, a rule-based scheduler that decides when to speak or stay silent) sends
+  short timestamped context packets to a cheap backend, so she follows a video and comments now and
+  then. The user's voice always takes priority; fullscreen video doesn't trigger Gaming Mode.
+- **Deferred:** "Huohuo's hands" (her own pastel-green cursor + computer use) is postponed as too
+  advanced for now.
+
 ## 4. Architecture & tech stack
 
 | Layer | Tech | Notes |
@@ -145,6 +179,7 @@ JP: 42行目にセミコロンを忘れています。
 | 2 | Voice & lip-sync (GPT-SoVITS service, sentence streaming, subtitles, mood tags) |
 | 3 | Claude brain & screen awareness (CLI service, protocol parser, chat UI, screen capture, MCP bridge, permissions, fast/deep) |
 | 4 | Polish (interactive permission approval, settings window, autostart, installer) |
+| 5 | Real assistant (planned): token diet + local memory first, then system/media/Spotify control, translation overlay, push-to-talk voice input, dictation + coding-agent help, brain switching (Claude / Codex / agy / local LLM), and a watch-together mode; computer use deferred |
 
 Detailed tasks and status: [CHECKLIST.md](CHECKLIST.md).
 
