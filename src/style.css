@@ -152,8 +152,8 @@ canvas#stage {
 
 /* ---------------------------------------------------------------- cloud look (speech bubble) */
 
-/* The speech bubble is a soft gas cloud: no box, no tail; its shape is drawn by .gas behind the
-   text. As wide as the text needs (a short line gets a small cloud), up to --bubble-w. */
+/* The speech bubble is a soft cloud: no box, no tail; its shape is drawn by .cloud-shape behind
+   the text. As wide as the text needs (a short line gets a small cloud), up to --bubble-w. */
 .bubble.cloud {
   --rim: rgba(80, 175, 158, 0.95);
   width: max-content;
@@ -163,30 +163,19 @@ canvas#stage {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  /* Lifted by the cloud's bottom bulge (bubble.ts) so its lumps clear her head. */
+  /* Lifted by how far the cloud's edge ripples out (bubble.ts) so it clears her head. */
   bottom: calc(var(--anchor-bottom) + var(--cloud-below, 0px));
 }
 
-/* The cloud's blobs puff out and deflate on their own, so the cloud itself only fades: scaling
-   the filtered layer re-renders the blur every frame, which stutters in WebKit. */
+/* The cloud swells in and shrinks away on its own (cloud.ts), so the bubble itself only fades. */
 .bubble.cloud:not(.show) {
   transform: none;
 }
 
-/* Leaving (bubble.ts hide): the words fade first, then the blobs deflate one by one. */
+/* Leaving (bubble.ts hide): the words fade first, then the cloud shrinks away. */
 .bubble.cloud.leaving .clip {
   opacity: 0;
   transition: opacity 160ms ease;
-}
-
-.bubble.cloud.leaving .gas i {
-  animation:
-    gas-drift var(--t, 6s) ease-in-out var(--d, 0s) infinite alternate,
-    gas-out 340ms cubic-bezier(0.55, 0, 0.75, 0.3) calc(120ms + var(--out, 0ms)) forwards;
-}
-
-.bubble.cloud.leaving .gas .core {
-  animation: gas-out 300ms cubic-bezier(0.55, 0, 0.75, 0.3) 120ms forwards;
 }
 
 .bubble.cloud.show {
@@ -219,72 +208,22 @@ canvas#stage {
   --rim: #27b8a6;
 }
 
-/* White blobs melted together by the goo filter (blur + alpha threshold), so the outline keeps
-   flowing as they drift; then a soft mint rim and a shadow. Blobs are placed by bubble.ts
-   (--x/--y as fractions of this box, --s in px) and glide to their new place between lines. */
-.gas {
+/* The cloud's shape (cloud.ts): one path with a rippling edge, drawn over the final text box
+   and anchored at the bubble's bottom; it overflows the box by its ripples. */
+.cloud-shape {
   position: absolute;
-  inset: -4px;
-  filter: url(#goo) drop-shadow(0 0 1.2px var(--rim)) drop-shadow(0 8px 14px rgba(16, 64, 56, 0.2));
+  left: 0;
+  bottom: 0;
+  overflow: visible;
   pointer-events: none;
+  filter: drop-shadow(0 6px 12px rgba(16, 64, 56, 0.18));
 }
 
-.gas i {
-  position: absolute;
-  display: block;
-  background: #fff;
-  border-radius: 50%;
-  animation:
-    gas-grow 700ms var(--spring) var(--in, 0s) backwards,
-    gas-drift var(--t, 6s) ease-in-out var(--d, 0s) infinite alternate;
-}
-
-.gas .core {
-  inset: calc(6px * var(--ui)) calc(10px * var(--ui));
-  border-radius: calc(22px * var(--ui));
-  animation: gas-grow 520ms var(--spring) backwards;
-  transition: inset 380ms var(--smooth);
-}
-
-.gas .b {
-  width: var(--s);
-  height: var(--s);
-  left: calc(var(--x) * 100% - var(--s) / 2);
-  top: calc(var(--y) * 100% - var(--s) / 2);
-  transition:
-    left 380ms var(--smooth),
-    top 380ms var(--smooth),
-    width 380ms var(--smooth),
-    height 380ms var(--smooth);
-}
-
-@keyframes gas-drift {
-  from {
-    translate: 0 0;
-    scale: 1;
-  }
-  to {
-    translate: var(--dx, 5px) var(--dy, -4px);
-    scale: var(--k, 1.12);
-  }
-}
-
-@keyframes gas-grow {
-  from {
-    transform: scale(0);
-  }
-}
-
-@keyframes gas-out {
-  to {
-    transform: scale(0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .gas i {
-    animation: none;
-  }
+.cloud-shape path {
+  fill: #fff;
+  stroke: var(--rim);
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
 }
 
 /* ---------------------------------------------------------------- status pill */

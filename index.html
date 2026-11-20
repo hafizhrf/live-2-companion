@@ -11,15 +11,7 @@
   <body>
     <canvas id="stage"></canvas>
     <div id="pill" class="pill"><span class="dots"><i></i><i></i><i></i></span><span id="pill-text"></span></div>
-    <!-- Goo filter for the cloud bubble: blur + alpha threshold melts its blobs into one soft shape. -->
-    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
-      <filter id="goo" x="-15%" y="-40%" width="130%" height="190%" color-interpolation-filters="sRGB">
-        <feGaussianBlur in="SourceGraphic" stdDeviation="7" result="blur" />
-        <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9" />
-      </filter>
-    </svg>
     <div id="bubble" class="bubble cloud">
-      <div class="gas"></div>
       <div class="clip">
         <div class="content">
           <p class="text"></p>
