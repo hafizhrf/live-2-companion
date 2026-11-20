@@ -84,6 +84,7 @@ fn tools() -> Vec<Value> {
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             }),
     ];
+    tools.extend(crate::system::tool_definitions());
     if DATA_DIR.get().is_some() {
         tools.extend(crate::memory::tool_definitions());
     }
@@ -91,6 +92,12 @@ fn tools() -> Vec<Value> {
 }
 
 fn call_tool(name: &str, args: &Value) -> Value {
+    if let Some(result) = crate::system::call_tool(name, args) {
+        return match result {
+            Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
+            Err(e) => tool_error(&e),
+        };
+    }
     if let Some(dir) = DATA_DIR.get() {
         if let Some(result) = crate::memory::call_tool(dir, name, args) {
             return match result {

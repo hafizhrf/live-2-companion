@@ -13,6 +13,7 @@ mod screen;
 mod settings;
 mod snip;
 mod speech;
+mod system;
 mod tray;
 mod tts;
 mod usage;

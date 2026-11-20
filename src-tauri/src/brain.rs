@@ -29,6 +29,8 @@ const MCP_TOOLS: &[&str] = &[
     "mcp__companion__active_window_info",
     "mcp__companion__memory_search",
     "mcp__companion__memory_save",
+    "mcp__companion__volume",
+    "mcp__companion__media",
 ];
 
 /// Built-in tools available in the Safe profile (`--restricted` removes the rest).
@@ -362,7 +364,48 @@ impl Brain {
     }
 
     pub fn send(&self, app: &AppHandle, text: String) -> Result<(), String> {
+        // Fast path: "volume 30", "next", "pause"… run right here, no Claude (instant, no quota).
+        let plain = self.inner.lock().unwrap().attachment.is_none();
+        if let Some(cmd) = plain.then(|| crate::system::parse_command(&text)).flatten() {
+            return self.local_reply(app, text, cmd);
+        }
         self.send_turn(app, text, false, "chat", None)
+    }
+
+    /// Answer a fast-path command locally: it shows up in the history like any answer.
+    fn local_reply(&self, app: &AppHandle, text: String, cmd: crate::system::Command) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.busy {
+            return Err("Huohuo is still answering…".into());
+        }
+        let mut user = Entry::new(next_id(&mut inner), Role::User);
+        user.text = text.trim().to_string();
+        user.done = true;
+        push_entry(&mut inner, user.clone());
+        let answer = Entry::new(next_id(&mut inner), Role::Assistant);
+        let answer_id = answer.id;
+        push_entry(&mut inner, answer.clone());
+        drop(inner);
+        let _ = app.emit("brain:entry", &user);
+        let _ = app.emit("brain:entry", &answer);
+
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let (en, jp, mood) = crate::system::run_command(cmd);
+            let brain = app.state::<Brain>();
+            let mut inner = brain.inner.lock().unwrap();
+            let Some(entry) = inner.entries.iter_mut().rev().find(|e| e.id == answer_id) else { return };
+            let say = Say { en, jp: Some(jp) };
+            entry.mood = Some(mood.to_string());
+            entry.says.push(say.clone());
+            entry.done = true;
+            let entry = entry.clone();
+            drop(inner);
+            let _ = app.emit("brain:mood", json!({ "mood": mood }));
+            let _ = app.emit("brain:say", &say);
+            let _ = app.emit("brain:entry", &entry);
+        });
+        Ok(())
     }
 
     /// A prompt the user does not see (idle chatter): only her answer shows up in the history,

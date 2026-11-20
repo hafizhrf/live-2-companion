@@ -158,11 +158,11 @@ the webview only draws. Goal: use Claude as little as possible. Planned order:
 5f quick wins → 5a → 5b → 5c → 5d → 5f memory → 5g → 5h → 5e.
 
 **5a — System control (MCP tools in [mcp.rs](src-tauri/src/mcp.rs))**
-- [ ] `set_volume` / `get_volume`: Windows Core Audio (`IAudioEndpointVolume`), macOS `osascript`
-- [ ] `media_control` play/pause/next/previous + now playing: Windows SMTC (`GlobalSystemMediaTransportControlsSessionManager`), media keys as fallback (works with any player)
+- [x] MCP tool `volume` (get / set / up / down / mute / unmute) in [system.rs](src-tauri/src/system.rs): Windows Core Audio (`IAudioEndpointVolume`), macOS `osascript` (verified on macOS; Windows compile-checked with a cross `cargo check`, not run)
+- [x] MCP tool `media` (play / pause / toggle / next / previous / now_playing): Windows SMTC (any player in the media flyout) with media keys as fallback; macOS AppleScript to Spotify or Music (no public now-playing API for other players). Not run yet on either OS with a player open
 - [ ] Spotify Web API (owner has Premium): OAuth Authorization Code + PKCE (no client secret), redirect `http://127.0.0.1/<path>` (loopback IP literal; `localhost` is rejected; port picked at runtime), refresh token stored locally. Tools: search + play a specific track/album/playlist, queue, devices + transfer playback, Spotify volume. Dev Mode limits: owner Premium, 5 users, search returns ≤ 10 results
 - [ ] No active Spotify device → open the Spotify app, wait for it to appear in `/me/player/devices`, transfer playback, then play
-- [ ] Fast path: simple commands ("volume 30", "next", "pause") handled locally without Claude (instant, no quota)
+- [x] Fast path: short commands in English or Indonesian ("volume 30", "kecilin volume", "next", "lagu selanjutnya", "pause", "what's playing") run locally without Claude and show in the history like an answer; anything longer or vaguer goes to Claude
 
 **5b — Manga / foreign-text translation overlay**
 - [ ] Translate hotkey + snip-style area/window selection (reuses screen capture)
