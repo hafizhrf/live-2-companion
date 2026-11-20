@@ -23,7 +23,7 @@ const EDGE_MARGIN = 10;
 /** Floating status text: longest label (letters are animated, not ellipsized) and its exit timing. */
 const PILL_MAX_CHARS = 32;
 /** Cloud exit: the words fade first (style.css: .leaving .clip), then the cloud shrinks. */
-const CLOUD_TEXT_OUT_MS = 120;
+const CLOUD_TEXT_OUT_MS = 90;
 const PILL_OUT_MS = 260; // one letter's exit (style.css: ch-out)
 const PILL_OUT_STAGGER_MS = 18; // delay between letters (style.css: --i × 18ms)
 
@@ -365,7 +365,9 @@ export class Bubble {
       this.bubble.classList.add("leaving");
       window.clearTimeout(this.leaveTimer);
       this.leaveTimer = window.setTimeout(
-        () => this.cloud.hide(() => this.bubble.classList.remove("show", "leaving")),
+        // "leaving" stays until the next line: removing it here would bring the words back for
+        // a blink while the bubble fades out.
+        () => this.cloud.hide(() => this.bubble.classList.remove("show")),
         CLOUD_TEXT_OUT_MS,
       );
     }
