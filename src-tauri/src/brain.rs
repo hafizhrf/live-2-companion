@@ -1202,10 +1202,16 @@ fn prepare_files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
         "args": ["--mcp", "--app-pid", std::process::id().to_string(), "--data-dir", data_dir.display().to_string()],
     }}});
     // Spotify tools only once it is connected (the login itself stays in the credential store).
-    let spotify = app.state::<ConfigState>().snapshot().spotify.client_id;
-    if !spotify.trim().is_empty() && crate::spotify::connected() {
+    let mut spotify = app.state::<ConfigState>().snapshot().spotify;
+    // Once, for a login saved before the `connected` flag existed.
+    if !spotify.client_id.trim().is_empty() && !spotify.connected && crate::spotify::has_login() {
+        app.state::<ConfigState>().update(|c| c.spotify.connected = true);
+        spotify.connected = true;
+    }
+    let client_id = spotify.client_id;
+    if !client_id.trim().is_empty() && spotify.connected {
         if let Some(args) = mcp["mcpServers"]["companion"]["args"].as_array_mut() {
-            args.extend([json!("--spotify-client"), json!(spotify.trim())]);
+            args.extend([json!("--spotify-client"), json!(client_id.trim())]);
         }
     }
     let mcp_path = cache_dir.join("mcp.json");

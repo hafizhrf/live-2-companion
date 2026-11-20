@@ -172,8 +172,9 @@ async fn tts_stream(
 // ---------------------------------------------------------------- Spotify
 
 #[tauri::command]
-fn spotify_status() -> serde_json::Value {
-    serde_json::json!({ "connected": spotify::connected(), "callback": format!("http://127.0.0.1:{}/callback", spotify::CALLBACK_PORT) })
+fn spotify_status(app: AppHandle) -> serde_json::Value {
+    let connected = app.state::<ConfigState>().snapshot().spotify.connected;
+    serde_json::json!({ "connected": connected, "callback": format!("http://127.0.0.1:{}/callback", spotify::CALLBACK_PORT) })
 }
 
 /// Save the Client ID and run the browser login; Claude restarts so her tools pick it up.
@@ -184,6 +185,7 @@ async fn spotify_connect(app: AppHandle, client_id: String) -> Result<(), String
     tauri::async_runtime::spawn_blocking(move || spotify::login(&id))
         .await
         .map_err(|e| e.to_string())??;
+    app.state::<ConfigState>().update(|c| c.spotify.connected = true);
     app.state::<Brain>().restart_for_new_settings(&app);
     Ok(())
 }
@@ -191,6 +193,7 @@ async fn spotify_connect(app: AppHandle, client_id: String) -> Result<(), String
 #[tauri::command]
 fn spotify_disconnect(app: AppHandle) -> Result<(), String> {
     spotify::disconnect()?;
+    app.state::<ConfigState>().update(|c| c.spotify.connected = false);
     app.state::<Brain>().restart_for_new_settings(&app);
     Ok(())
 }

@@ -114,7 +114,8 @@ fn store_refresh(token: &str) -> Result<(), String> {
     entry()?.set_password(token).map_err(|e| format!("Could not save to the credential store: {e}"))
 }
 
-pub fn connected() -> bool {
+/// Whether a login is stored (reads the credential store: may prompt for Keychain access).
+pub fn has_login() -> bool {
     load_refresh().is_some()
 }
 

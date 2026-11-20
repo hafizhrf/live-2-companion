@@ -292,6 +292,9 @@ impl Default for TranslateCfg {
 pub struct SpotifyCfg {
     /// The user's own app's Client ID (Spotify Developer Dashboard). A public identifier.
     pub client_id: String,
+    /// A login was saved (the token itself is in the credential store). Checking this instead of
+    /// reading the store avoids a Keychain prompt on every Claude start.
+    pub connected: bool,
 }
 
 /// Who writes her own remarks (greeting, idle chatter).
