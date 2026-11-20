@@ -42,6 +42,8 @@ pub struct HotkeyCfg {
     pub look: String,
     /// Select an area of the screen (snipping) and attach it to the next chat message.
     pub snip: String,
+    /// Translate an area of the screen in place (again: the same area afresh).
+    pub translate: String,
 }
 
 impl Default for HotkeyCfg {
@@ -51,6 +53,7 @@ impl Default for HotkeyCfg {
             chat: "CmdOrCtrl+Shift+Space".into(),
             look: "CmdOrCtrl+Shift+L".into(),
             snip: "CmdOrCtrl+Shift+S".into(),
+            translate: "CmdOrCtrl+Shift+Y".into(),
         }
     }
 }
@@ -267,6 +270,22 @@ pub struct PaletteCfg {
 }
 
 /// Idle chatter: a short spontaneous line now and then (see idle.rs).
+/// Translating an area of the screen (translate.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TranslateCfg {
+    /// Claude model for the vision call ("sonnet" reads manga far better than "haiku").
+    pub model: String,
+    /// Language to translate into.
+    pub language: String,
+}
+
+impl Default for TranslateCfg {
+    fn default() -> Self {
+        Self { model: "sonnet".into(), language: "English".into() }
+    }
+}
+
 /// Spotify Web API (spotify.rs). The login itself is in the OS credential store, not here.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -332,6 +351,7 @@ pub struct Config {
     pub idle: IdleCfg,
     pub palette: PaletteCfg,
     pub spotify: SpotifyCfg,
+    pub translate: TranslateCfg,
 }
 
 pub struct ConfigState {

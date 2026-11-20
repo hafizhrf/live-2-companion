@@ -131,7 +131,7 @@ pub fn jpeg_bytes(image: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn fit(image: RgbaImage, max_edge: u32) -> RgbaImage {
+pub(crate) fn fit(image: RgbaImage, max_edge: u32) -> RgbaImage {
     let (w, h) = image.dimensions();
     let long = w.max(h);
     if long <= max_edge {
@@ -142,7 +142,7 @@ fn fit(image: RgbaImage, max_edge: u32) -> RgbaImage {
     image::imageops::resize(&image, nw.max(1), nh.max(1), FilterType::Triangle)
 }
 
-fn encode_jpeg(image: &RgbaImage) -> Result<String, String> {
+pub(crate) fn encode_jpeg(image: &RgbaImage) -> Result<String, String> {
     let rgb = DynamicImage::ImageRgba8(image.clone()).to_rgb8();
     let mut bytes = Vec::new();
     JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)

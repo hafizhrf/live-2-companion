@@ -639,37 +639,9 @@ impl Brain {
 
     fn spawn(&self, app: &AppHandle, inner: &mut Inner) -> Result<(), String> {
         let cfg = app.state::<ConfigState>().snapshot().brain;
-        let home = app.path().home_dir().map_err(|e| e.to_string())?;
-        let exe = resolve_claude(&cfg, &home).ok_or_else(|| {
-            "Claude CLI not found. Install Claude Code and log in (run `claude` once in a terminal), \
-             or set brain.claudePath in config.json."
-                .to_string()
-        })?;
+        let (mut cmd, exe) = claude_command(app)?;
         let (persona, mcp_config) = prepare_files(app)?;
-
-        let mut cmd = Command::new(&exe);
-        cmd.args(build_args(&cfg, &persona, &mcp_config))
-            .current_dir(&home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Don't leak a parent Claude Code session's environment into ours.
-        for (key, _) in std::env::vars_os() {
-            let key = key.to_string_lossy();
-            if key == "CLAUDECODE"
-                || key.starts_with("CLAUDE_CODE_")
-                || matches!(key.as_ref(), "CLAUDE_PID" | "CLAUDE_EFFORT" | "CLAUDE_AGENT_SDK_VERSION")
-            {
-                cmd.env_remove(key.as_ref());
-            }
-        }
-        // GUI apps get a minimal PATH; npm-installed `claude` needs `node` on it.
-        cmd.env("PATH", extended_path(&home, &exe));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
+        cmd.args(build_args(&cfg, &persona, &mcp_config));
 
         let mut child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
         inner.generation += 1;
@@ -1174,6 +1146,37 @@ fn build_args(cfg: &BrainCfg, persona: &Path, mcp_config: &Path) -> Vec<String> 
         args.extend(["--resume".into(), session.to_string()]);
     }
     args
+}
+
+/// A `claude` command ready to configure: found on this machine, piped stdio, run from the home
+/// folder, without a parent Claude Code session's environment and with a PATH that has `node`.
+pub(crate) fn claude_command(app: &AppHandle) -> Result<(Command, PathBuf), String> {
+    let cfg = app.state::<ConfigState>().snapshot().brain;
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let exe = resolve_claude(&cfg, &home).ok_or_else(|| {
+        "Claude CLI not found. Install Claude Code and log in (run `claude` once in a terminal), \
+         or set brain.claudePath in config.json."
+            .to_string()
+    })?;
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(&home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy();
+        if key == "CLAUDECODE"
+            || key.starts_with("CLAUDE_CODE_")
+            || matches!(key.as_ref(), "CLAUDE_PID" | "CLAUDE_EFFORT" | "CLAUDE_AGENT_SDK_VERSION")
+        {
+            cmd.env_remove(key.as_ref());
+        }
+    }
+    // GUI apps get a minimal PATH; npm-installed `claude` needs `node` on it.
+    cmd.env("PATH", extended_path(&home, &exe));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    Ok((cmd, exe))
 }
 
 /// Persona + memory brief, and the MCP bridge config.

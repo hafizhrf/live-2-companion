@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Permissions for the companion widget window",
-  "windows": ["main", "palette", "detail", "snip"],
+  "windows": ["main", "palette", "detail", "snip", "translate"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

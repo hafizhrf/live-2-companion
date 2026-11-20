@@ -165,10 +165,10 @@ the webview only draws. Goal: use Claude as little as possible. Planned order:
 - [x] Fast path: short commands in English or Indonesian ("volume 30", "kecilin volume", "next", "lagu selanjutnya", "pause", "what's playing") run locally without Claude and show in the history like an answer; anything longer or vaguer goes to Claude
 
 **5b — Manga / foreign-text translation overlay**
-- [ ] Translate hotkey + snip-style area/window selection (reuses screen capture)
-- [ ] Claude vision returns JSON boxes `{x, y, w, h, original, translation}` in image coordinates (mapped back to screen px)
-- [ ] Transparent, click-through, always-on-top overlay window with tidy bubbles over each text block (auto-fit font, vertical text handled), excluded from capture; Esc / scroll / page change clears it
-- [ ] Re-translate on demand (hotkey) or automatically when the page changes (frame diff); cost note: every page uses quota
+- [x] Translate hotkey (Cmd/Ctrl+Shift+Y) + the snip selection in translate mode ([translate.rs](src-tauri/src/translate.rs))
+- [x] One-shot vision call (`claude -p`, own tiny system prompt, no tools, no session — never her chat session; Sonnet by default, Settings → Translate: model + target language) returns JSON boxes in image pixels (the image is sent at ≤1568 px with its size stated; normalized 0–1000 boxes came back inconsistent in a test, pixels were accurate), mapped back to screen px. Test page: 3 blocks incl. vertical text, 5 s, ≈1.9k prompt tokens, $0.009
+- [x] Transparent, click-through, always-on-top overlay window with a white bubble per text block (font fitted to the box, narrow vertical boxes widened), excluded from capture (Windows `WDA_EXCLUDEFROMCAPTURE`, macOS `NSWindowSharingNone`); Esc closes it; it closes by itself when the content underneath changes (scroll / page turn: ≥30% of a 24×24 grid changed)
+- [x] Re-translate on demand: the hotkey while the overlay is open translates the same area afresh (next page) without selecting again; usage logged as job "translate". Not done: automatic re-translation on page change (would spend quota on every page turn)
 - [ ] v2: local text-box detection + Japanese manga OCR on the Legion GPU for pixel-accurate boxes (the LLM only translates)
 - [ ] Translation backend selectable (agy/Gemini or Codex vision by default; Claude only if chosen), see 5g
 

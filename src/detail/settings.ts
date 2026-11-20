@@ -9,7 +9,7 @@ import { claudeRow, type ClaudeStatus } from "./welcome";
 /** The parts of config.json the settings touch (camelCase, as stored). */
 interface Config {
   window: { height: number };
-  hotkeys: { gamingMode: string; chat: string; look: string; snip: string };
+  hotkeys: { gamingMode: string; chat: string; look: string; snip: string; translate: string };
   gaming: { autoDetect: boolean; anyFullscreen: boolean; gameExes: string[]; ignoreExes: string[] };
   render: { maxFps: number; props: Record<string, boolean> };
   brain: {
@@ -43,6 +43,7 @@ interface Config {
   };
   palette: { position: "top" | "bottom" };
   spotify: { clientId: string };
+  translate: { model: string; language: string };
 }
 
 type RemarkSource = "ready" | "ai" | "aiScreen";
@@ -430,7 +431,41 @@ const SECTIONS: Section[] = [
         get: (c) => c.hotkeys.snip,
         set: (v) => ({ hotkeys: { snip: v } }),
       },
+      {
+        kind: "shortcut",
+        label: "Translate an area",
+        desc: "Select text (manga, a game…) and she covers it with a translation. Press again for the next page; Esc closes it.",
+        get: (c) => c.hotkeys.translate,
+        set: (v) => ({ hotkeys: { translate: v } }),
+      },
       { kind: "shortcut", label: "Gaming Mode / Hide", get: (c) => c.hotkeys.gamingMode, set: (v) => ({ hotkeys: { gamingMode: v } }) },
+    ],
+  },
+  {
+    title: "Translate",
+    rows: [
+      {
+        kind: "choice",
+        label: "Model",
+        desc: "Sonnet reads manga and handwriting well (a page costs about as much as a short chat). Haiku is cheaper but misses more.",
+        options: [
+          { value: "sonnet", label: "Sonnet" },
+          { value: "haiku", label: "Haiku" },
+          { value: "opus", label: "Opus" },
+        ],
+        get: (c) => c.translate.model,
+        set: (v) => ({ translate: { model: v } }),
+      },
+      {
+        kind: "choice",
+        label: "Translate into",
+        options: [
+          { value: "English", label: "English" },
+          { value: "Indonesian", label: "Indonesian" },
+        ],
+        get: (c) => c.translate.language,
+        set: (v) => ({ translate: { language: v } }),
+      },
     ],
   },
   { title: "Spotify", rows: [{ kind: "spotify" }] },

@@ -28,6 +28,7 @@ export default defineConfig({
         palette: fileURLToPath(new URL("./palette.html", import.meta.url)),
         detail: fileURLToPath(new URL("./detail.html", import.meta.url)),
         snip: fileURLToPath(new URL("./snip.html", import.meta.url)),
+        translate: fileURLToPath(new URL("./translate.html", import.meta.url)),
       },
     },
   },

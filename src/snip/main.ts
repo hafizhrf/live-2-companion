@@ -64,6 +64,11 @@ window.addEventListener("contextmenu", (e) => e.preventDefault());
 // No cancel on blur: touching Huohuo (who stays usable above the overlay) moves the focus to
 // her. Esc works anyway: the core registers it globally while the overlay is open.
 
+// Translate mode (translate hotkey): same selection, different hint.
+if (location.search.includes("translate")) {
+  (document.getElementById("hint") as HTMLElement).innerHTML = "Drag over the text to translate · <kbd>Esc</kbd> to cancel";
+}
+
 async function boot(): Promise<void> {
   const bytes = await invoke<ArrayBuffer>("snip_image");
   frame.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));

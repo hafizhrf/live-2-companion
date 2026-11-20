@@ -1,6 +1,7 @@
 //! Snip (Ctrl+Shift+S): freeze the monitor under the cursor, let the user drag a rectangle on a
 //! fullscreen overlay, then attach that area to the next question and open the ask palette so
 //! they can add context before sending. The frozen frame lives only in memory.
+//! In translate mode (translate.rs) the selected area is translated in place instead.
 
 use crate::brain::Brain;
 use crate::screen;
@@ -34,12 +35,27 @@ pub const SNIP: &str = "snip";
 
 /// The frozen screenshot the overlay shows (full resolution of its monitor).
 static FROZEN: Mutex<Option<RgbaImage>> = Mutex::new(None);
+/// The snipped monitor's origin and size (physical px), and whether this snip translates.
+static MONITOR: Mutex<(i32, i32, u32, u32)> = Mutex::new((0, 0, 1, 1));
+static TRANSLATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pick an area to translate (the translate hotkey).
+pub fn start_translate(app: &AppHandle) -> Result<(), String> {
+    start_mode(app, true)
+}
 
 /// Start a snip: capture the monitor under the cursor and cover it with the selection overlay.
 pub fn start(app: &AppHandle) -> Result<(), String> {
+    start_mode(app, false)
+}
+
+fn start_mode(app: &AppHandle, translate: bool) -> Result<(), String> {
     if app.get_webview_window(SNIP).is_some() {
         return Ok(()); // already selecting
     }
+    // One overlay at a time (they share the global Esc).
+    crate::translate::close(app);
+    TRANSLATE.store(translate, std::sync::atomic::Ordering::SeqCst);
     let cursor = app.cursor_position().map_err(|e| e.to_string())?;
     let (cx, cy) = (cursor.x.round() as i32, cursor.y.round() as i32);
     let image = window::with_ui_hidden(app, || {
@@ -55,7 +71,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .or(app.primary_monitor().map_err(|e| e.to_string())?)
         .ok_or("No monitor found.")?;
-    let builder = WebviewWindowBuilder::new(app, SNIP, WebviewUrl::App("snip.html".into()))
+    *MONITOR.lock().unwrap() = (monitor.position().x, monitor.position().y, monitor.size().width, monitor.size().height);
+    let page = if translate { "snip.html?translate" } else { "snip.html" };
+    let builder = WebviewWindowBuilder::new(app, SNIP, WebviewUrl::App(page.into()))
         .title("Snip")
         .decorations(false)
         .shadow(false)
@@ -107,6 +125,19 @@ pub async fn snip_finish(app: AppHandle, x: f64, y: f64, w: f64, h: f64) -> Resu
     let width = ((w.clamp(0.0, 1.0) * iw).ceil() as u32).clamp(1, image.width() - left.min(image.width() - 1));
     let height = ((h.clamp(0.0, 1.0) * ih).ceil() as u32).clamp(1, image.height() - top.min(image.height() - 1));
     let crop = image::imageops::crop_imm(&image, left, top, width, height).to_image();
+    if TRANSLATE.load(std::sync::atomic::Ordering::SeqCst) {
+        // The area on screen (physical px): the frame may differ in size from the monitor.
+        let (mx, my, mw, _) = *MONITOR.lock().unwrap();
+        let scale = mw as f64 / iw.max(1.0);
+        let region = crate::translate::Region {
+            x: mx + (left as f64 * scale).round() as i32,
+            y: my + (top as f64 * scale).round() as i32,
+            w: (width as f64 * scale).round() as u32,
+            h: (height as f64 * scale).round() as u32,
+        };
+        crate::translate::run(&app, crop, region);
+        return Ok(());
+    }
     let (jpeg_b64, thumb_b64) = screen::attachment_from(crop)?;
     app.state::<Brain>().set_attachment(&app, jpeg_b64, thumb_b64, crate::brain::ATTACH_SCREENSHOT);
     window::open_palette(&app).map(|_| ()).map_err(|e| e.to_string())

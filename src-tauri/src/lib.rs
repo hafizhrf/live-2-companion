@@ -15,6 +15,7 @@ mod snip;
 mod speech;
 mod spotify;
 mod system;
+mod translate;
 mod tray;
 mod tts;
 mod usage;
@@ -335,14 +336,16 @@ enum Hotkey {
     Chat,
     Look,
     Snip,
+    Translate,
 }
 
-fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 4] {
+fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 5] {
     [
         (Hotkey::GamingMode, cfg.hotkeys.gaming_mode.as_str()),
         (Hotkey::Chat, cfg.hotkeys.chat.as_str()),
         (Hotkey::Look, cfg.hotkeys.look.as_str()),
         (Hotkey::Snip, cfg.hotkeys.snip.as_str()),
+        (Hotkey::Translate, cfg.hotkeys.translate.as_str()),
     ]
 }
 
@@ -366,7 +369,7 @@ pub(crate) fn register_hotkeys(app: &AppHandle) -> Vec<String> {
 }
 
 fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
-    if snip::on_shortcut(app, shortcut) {
+    if snip::on_shortcut(app, shortcut) || translate::on_shortcut(app, shortcut) {
         return;
     }
     let cfg = app.state::<ConfigState>().snapshot();
@@ -398,6 +401,11 @@ fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
         }
         Hotkey::Snip => {
             if let Err(e) = snip::start(&app) {
+                let _ = app.emit("brain:notice", json!({ "text": e }));
+            }
+        }
+        Hotkey::Translate => {
+            if let Err(e) = translate::hotkey(&app) {
                 let _ = app.emit("brain:notice", json!({ "text": e }));
             }
         }
@@ -526,6 +534,8 @@ pub fn run() {
             snip::snip_ready,
             snip::snip_finish,
             snip::snip_cancel,
+            translate::translate_state,
+            translate::translate_close,
             tts_cancel,
             tts_set,
             brain_attach_screen,
