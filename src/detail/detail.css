@@ -647,6 +647,11 @@ kbd {
   color: var(--teal);
 }
 
+.chip.busy {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .seg {
   display: inline-flex;
   padding: 2px;

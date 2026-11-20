@@ -149,6 +149,8 @@ pub struct Snapshot {
     entries: Vec<Entry>,
     status: Status,
     attachment: Option<String>,
+    /// `screenshot` (screen / snip) or `image` (pasted or picked by the user).
+    attachment_kind: Option<&'static str>,
     approvals: Vec<Approval>,
 }
 
@@ -176,7 +178,13 @@ const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 struct Attachment {
     jpeg_b64: String,
     thumb_b64: String,
+    /// `screenshot` or `image` (only for the UI label).
+    kind: &'static str,
 }
+
+/// What a pending attachment is, for the UI.
+pub const ATTACH_SCREENSHOT: &str = "screenshot";
+pub const ATTACH_IMAGE: &str = "image";
 
 struct Proc {
     child: Child,
@@ -230,6 +238,7 @@ impl Brain {
             entries: inner.entries.clone(),
             status: status(app, &inner),
             attachment: inner.attachment.as_ref().map(|a| a.thumb_b64.clone()),
+            attachment_kind: inner.attachment.as_ref().map(|a| a.kind),
             approvals: inner.approvals.clone(),
         }
     }
@@ -327,7 +336,8 @@ impl Brain {
         let attachment = if hidden { None } else { inner.attachment.take() };
         let mut text = text.trim().to_string();
         if text.is_empty() {
-            match attachment {
+            match &attachment {
+                Some(a) if a.kind == ATTACH_IMAGE => text = "Take a look at this image.".into(),
                 Some(_) => text = "Take a look at my screen.".into(),
                 None => return Err("Type a message first.".into()),
             }
@@ -426,17 +436,16 @@ impl Brain {
     pub fn attach_screen(&self, app: &AppHandle) -> Result<String, String> {
         let shot = window::with_ui_hidden(app, screen::capture_active_monitor)?;
         let thumb = shot.thumb_b64.clone();
-        self.inner.lock().unwrap().attachment =
-            Some(Attachment { jpeg_b64: shot.jpeg_b64, thumb_b64: shot.thumb_b64 });
-        let _ = app.emit("brain:attachment", json!({ "thumb": thumb }));
+        self.set_attachment(app, shot.jpeg_b64, shot.thumb_b64, ATTACH_SCREENSHOT);
         Ok(thumb)
     }
 
-    /// Attach an image (e.g. a snipped area) to the next question.
-    pub fn set_attachment(&self, app: &AppHandle, jpeg_b64: String, thumb_b64: String) {
+    /// Attach an image to the next question: a snipped area (`ATTACH_SCREENSHOT`) or a picture
+    /// the user pasted / picked (`ATTACH_IMAGE`).
+    pub fn set_attachment(&self, app: &AppHandle, jpeg_b64: String, thumb_b64: String, kind: &'static str) {
         let thumb = thumb_b64.clone();
-        self.inner.lock().unwrap().attachment = Some(Attachment { jpeg_b64, thumb_b64 });
-        let _ = app.emit("brain:attachment", json!({ "thumb": thumb }));
+        self.inner.lock().unwrap().attachment = Some(Attachment { jpeg_b64, thumb_b64, kind });
+        let _ = app.emit("brain:attachment", json!({ "thumb": thumb, "kind": kind }));
     }
 
     pub fn clear_attachment(&self, app: &AppHandle) {

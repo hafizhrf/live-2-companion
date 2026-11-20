@@ -3,7 +3,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { brain, isBusy, type BrainStatus } from "../brain";
+import { attachImage, imageFrom } from "../attach";
+import { brain, isBusy, type AttachmentKind, type BrainStatus } from "../brain";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const box = $<HTMLElement>("box");
@@ -11,6 +12,7 @@ const input = $<HTMLInputElement>("input");
 const look = $<HTMLButtonElement>("look");
 const attach = $<HTMLElement>("attach");
 const thumb = $<HTMLImageElement>("thumb");
+const attachLabel = $<HTMLElement>("attach-label");
 const statusRow = $<HTMLElement>("status");
 const statusText = $<HTMLElement>("status-text");
 const errorRow = $<HTMLElement>("error");
@@ -18,6 +20,7 @@ const errorRow = $<HTMLElement>("error");
 const win = getCurrentWindow();
 const isMac = navigator.userAgent.includes("Mac");
 $<HTMLElement>("look-key").textContent = isMac ? "⌘⇧L" : "Ctrl+Shift+L";
+$<HTMLElement>("paste-key").textContent = isMac ? "⌘V" : "Ctrl+V";
 
 let status: BrainStatus | null = null;
 let capturing = false;
@@ -50,7 +53,7 @@ async function reset(): Promise<void> {
   showError(null);
   const snapshot = await brain.snapshot();
   applyStatus(snapshot.status);
-  showAttachment(snapshot.attachment);
+  showAttachment(snapshot.attachment, snapshot.attachmentKind);
   fitWindow();
   input.focus();
 }
@@ -60,11 +63,22 @@ function showError(text: string | null): void {
   errorRow.textContent = text ?? "";
 }
 
-function showAttachment(thumbB64: string | null): void {
+function showAttachment(thumbB64: string | null, kind?: AttachmentKind | null): void {
+  const isImage = !!thumbB64 && kind === "image";
   attach.hidden = !thumbB64;
-  look.classList.toggle("on", !!thumbB64);
+  look.classList.toggle("on", !!thumbB64 && !isImage);
+  attachLabel.textContent = isImage ? "Image attached" : "Screenshot attached";
   if (thumbB64) thumb.src = `data:image/jpeg;base64,${thumbB64}`;
 }
+
+// Paste an image (text pastes into the box as usual); the core's event shows it.
+document.addEventListener("paste", (e) => {
+  const image = imageFrom(e.clipboardData);
+  if (!image) return;
+  e.preventDefault();
+  showError(null);
+  attachImage(image).catch((err) => showError(err instanceof Error ? err.message : String(err)));
+});
 
 function applyStatus(next: BrainStatus): void {
   status = next;
@@ -102,13 +116,13 @@ window.addEventListener("keydown", (e) => {
 });
 
 look.addEventListener("click", async () => {
-  if (!attach.hidden) {
-    await brain.clearAttachment();
+  if (!attach.hidden && look.classList.contains("on")) {
+    await brain.clearAttachment(); // the screenshot chip toggles; over an image it replaces it
     return;
   }
   capturing = true; // the palette is hidden during the capture; don't treat that as "blur → close"
   try {
-    showAttachment(await brain.attachScreen());
+    showAttachment(await brain.attachScreen(), "screenshot");
     showError(null);
   } catch (err) {
     showError(String(err));
@@ -132,11 +146,11 @@ document.querySelectorAll<HTMLButtonElement>("#mode button").forEach((button) =>
 
 async function boot(): Promise<void> {
   await brain.on.status(applyStatus);
-  await brain.on.attachment(({ thumb: t }) => showAttachment(t));
+  await brain.on.attachment(({ thumb: t, kind }) => showAttachment(t, kind));
   await brain.on.notice(({ text }) => showError(text));
   const snapshot = await brain.snapshot();
   applyStatus(snapshot.status);
-  showAttachment(snapshot.attachment);
+  showAttachment(snapshot.attachment, snapshot.attachmentKind);
   fitWindow();
 
   // Like Spotlight: clicking anywhere else dismisses the palette.

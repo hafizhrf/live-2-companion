@@ -9,7 +9,9 @@ const SETUP_MIN_H = 640;
 import { mountSettings, refreshSettings } from "./settings";
 import { showWelcome } from "./welcome";
 import { invoke } from "@tauri-apps/api/core";
-import { brain, isBusy, type Approval, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { attachImage, imageFrom, IMAGE_EXTENSIONS } from "../attach";
+import { brain, isBusy, type Approval, type AttachmentKind, type BrainMode, type BrainStatus, type Entry, type PermissionProfile } from "../brain";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = $<HTMLElement>("log");
@@ -24,12 +26,15 @@ const send = $<HTMLButtonElement>("send");
 const look = $<HTMLButtonElement>("look");
 const attach = $<HTMLElement>("attach");
 const thumb = $<HTMLImageElement>("thumb");
+const attachLabel = $<HTMLElement>("attach-label");
+const pick = $<HTMLButtonElement>("pick");
 const notice = $<HTMLElement>("notice");
 const noticeText = $<HTMLElement>("notice-text");
 const noticeActions = $<HTMLElement>("notice-actions");
 
 const isMac = navigator.userAgent.includes("Mac");
 $<HTMLElement>("ask-key").textContent = isMac ? "⌘⇧Space" : "Ctrl+Shift+Space";
+pick.title = `Attach an image from a folder (or paste one with ${isMac ? "⌘V" : "Ctrl+V"})`;
 
 let status: BrainStatus | null = null;
 const rendered = new Map<number, HTMLElement>();
@@ -295,11 +300,32 @@ function updateSend(): void {
   send.disabled = !busy && !input.value.trim() && attach.hidden;
 }
 
-function showAttachment(thumbB64: string | null): void {
+function showAttachment(thumbB64: string | null, kind?: AttachmentKind | null): void {
+  const isImage = !!thumbB64 && kind === "image";
   attach.hidden = !thumbB64;
-  look.classList.toggle("on", !!thumbB64);
+  look.classList.toggle("on", !!thumbB64 && !isImage);
+  pick.classList.toggle("on", isImage);
+  attachLabel.textContent = isImage ? "Image attached" : "Screenshot attached";
   if (thumbB64) thumb.src = `data:image/jpeg;base64,${thumbB64}`;
   updateSend();
+}
+
+let attaching = false;
+
+/** Attach a pasted or picked image (see attach.ts); the core's event updates the row. */
+async function addImage(file: Blob): Promise<void> {
+  if (attaching) return;
+  attaching = true;
+  pick.classList.add("busy");
+  try {
+    await attachImage(file);
+    input.focus();
+  } catch (err) {
+    showNotice(err instanceof Error ? err.message : String(err));
+  } finally {
+    attaching = false;
+    pick.classList.remove("busy");
+  }
 }
 
 async function submit(): Promise<void> {
@@ -334,14 +360,38 @@ send.addEventListener("click", () => {
   else void submit();
   input.focus();
 });
+// Paste an image anywhere in the window (text pastes into the box as usual).
+document.addEventListener("paste", (e) => {
+  const image = imageFrom(e.clipboardData);
+  if (!image || $<HTMLElement>("composer").offsetParent === null) return;
+  e.preventDefault();
+  void addImage(image);
+});
+// Pick an image from a folder. The native dialog (not <input type=file>): it is attached to this
+// window and always shows in front, even when the app is not the active one (macOS).
+pick.addEventListener("click", async () => {
+  try {
+    const path = await openDialog({
+      title: "Attach an image",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Images", extensions: IMAGE_EXTENSIONS }],
+    });
+    if (typeof path !== "string") return; // cancelled
+    const bytes = await invoke<ArrayBuffer>("read_image_file", { path });
+    await addImage(new Blob([bytes]));
+  } catch (err) {
+    showNotice(err instanceof Error ? err.message : String(err));
+  }
+});
 look.addEventListener("click", async () => {
-  if (!attach.hidden) {
-    await brain.clearAttachment();
+  if (!attach.hidden && look.classList.contains("on")) {
+    await brain.clearAttachment(); // the screenshot chip toggles; over an image it replaces it
     return;
   }
   capturing = true; // this window is hidden for the capture
   try {
-    showAttachment(await brain.attachScreen());
+    showAttachment(await brain.attachScreen(), "screenshot");
   } catch (err) {
     showNotice(String(err));
   } finally {
@@ -457,7 +507,7 @@ async function boot(): Promise<void> {
   });
   await brain.on.status(applyStatus);
   await brain.on.reset(clearLog);
-  await brain.on.attachment(({ thumb: t }) => showAttachment(t));
+  await brain.on.attachment(({ thumb: t, kind }) => showAttachment(t, kind));
   const snapshot = await brain.snapshot();
   approvals = snapshot.approvals;
   snapshot.entries.forEach(upsert);
@@ -476,7 +526,7 @@ async function boot(): Promise<void> {
   }
   window.addEventListener("l2c:run-setup", () => void runSetup());
   applyStatus(snapshot.status);
-  showAttachment(snapshot.attachment);
+  showAttachment(snapshot.attachment, snapshot.attachmentKind);
   input.focus();
 }
 

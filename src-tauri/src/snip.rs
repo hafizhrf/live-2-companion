@@ -108,7 +108,7 @@ pub async fn snip_finish(app: AppHandle, x: f64, y: f64, w: f64, h: f64) -> Resu
     let height = ((h.clamp(0.0, 1.0) * ih).ceil() as u32).clamp(1, image.height() - top.min(image.height() - 1));
     let crop = image::imageops::crop_imm(&image, left, top, width, height).to_image();
     let (jpeg_b64, thumb_b64) = screen::attachment_from(crop)?;
-    app.state::<Brain>().set_attachment(&app, jpeg_b64, thumb_b64);
+    app.state::<Brain>().set_attachment(&app, jpeg_b64, thumb_b64, crate::brain::ATTACH_SCREENSHOT);
     window::open_palette(&app).map(|_| ()).map_err(|e| e.to_string())
 }
 

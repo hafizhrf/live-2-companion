@@ -44,10 +44,14 @@ export interface Approval {
   entryId: number | null;
 }
 
+/** A pending attachment: a screenshot (Screen / snip) or an image the user pasted or picked. */
+export type AttachmentKind = "screenshot" | "image";
+
 export interface Snapshot {
   entries: Entry[];
   status: BrainStatus;
   attachment: string | null;
+  attachmentKind: AttachmentKind | null;
   approvals: Approval[];
 }
 
@@ -59,6 +63,8 @@ export const brain = {
   send: (text: string) => invoke<void>("brain_send", { text }),
   attachScreen: () => invoke<string>("brain_attach_screen"),
   clearAttachment: () => invoke<void>("brain_clear_attachment"),
+  /** Attach a pasted/picked image (PNG bytes) to the next question; returns its thumbnail. */
+  attachImage: (png: Uint8Array) => invoke<string>("brain_attach_image", png),
   setMode: (mode: BrainMode) => invoke<void>("brain_set_mode", { mode }),
   setPermissions: (permissions: PermissionProfile) => invoke<void>("brain_set_permissions", { permissions }),
   newChat: () => invoke<void>("brain_new_chat"),
@@ -74,7 +80,7 @@ export const brain = {
     mood: on<{ mood: string }>("brain:mood"),
     motion: on<{ motion: string }>("brain:motion"),
     status: on<BrainStatus>("brain:status"),
-    attachment: on<{ thumb: string | null }>("brain:attachment"),
+    attachment: on<{ thumb: string | null; kind?: AttachmentKind }>("brain:attachment"),
     reset: on<null>("brain:reset"),
     notice: on<{ text: string }>("brain:notice"),
     approval: on<Approval>("brain:approval"),

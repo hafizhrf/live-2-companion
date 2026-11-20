@@ -58,8 +58,8 @@
 
     <footer class="composer" id="composer">
       <div class="attachment" id="attach" hidden>
-        <img id="thumb" alt="Screenshot" />
-        <span>Screenshot attached</span>
+        <img id="thumb" alt="Attached image" />
+        <span id="attach-label">Screenshot attached</span>
         <button class="link" id="unattach">Remove</button>
       </div>
       <div class="field">
@@ -71,6 +71,14 @@
               <circle cx="12" cy="12" r="3" />
             </svg>
             Screen
+          </button>
+          <button class="chip" id="pick" title="Attach an image">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <circle cx="9" cy="10" r="1.8" />
+              <path d="M21 16l-5-5L6 20" />
+            </svg>
+            Image
           </button>
           <div class="seg" id="mode" title="Fast: quick chat · Auto: picks per message · Deep: code and hard questions">
             <button data-mode="fast">Fast</button>

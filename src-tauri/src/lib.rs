@@ -193,6 +193,41 @@ async fn brain_clear_attachment(app: AppHandle) {
     app.state::<Brain>().clear_attachment(&app);
 }
 
+/// Attach an image the user pasted or picked from a folder, for the next question. The page sends
+/// it as PNG bytes (any format the webview can decode, already scaled down and flattened onto
+/// white); it is encoded like a screenshot (JPEG ≤ 1568 px + thumbnail). Returns the thumbnail.
+#[tauri::command]
+async fn brain_attach_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("No image data received.".into());
+    };
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .map_err(|e| format!("Could not read that image: {e}"))?
+        .to_rgba8();
+    let (jpeg_b64, thumb_b64) = screen::attachment_from(image)?;
+    app.state::<Brain>().set_attachment(&app, jpeg_b64, thumb_b64.clone(), brain::ATTACH_IMAGE);
+    Ok(thumb_b64)
+}
+
+/// Image files the composer's picker may read (the page decodes them, then `brain_attach_image`).
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif"];
+const IMAGE_FILE_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Bytes of an image file the user picked in the conversation window's file dialog.
+#[tauri::command]
+async fn read_image_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let path = std::path::PathBuf::from(path);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("That file is not an image.".into());
+    }
+    let size = std::fs::metadata(&path).map_err(|e| format!("Could not open that file: {e}"))?.len();
+    if size > IMAGE_FILE_MAX_BYTES {
+        return Err("That image is too large (over 50 MB).".into());
+    }
+    std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| format!("Could not read that file: {e}"))
+}
+
 #[tauri::command]
 async fn brain_set_mode(app: AppHandle, mode: BrainMode) {
     app.state::<Brain>().set_mode(&app, mode);
@@ -458,6 +493,8 @@ pub fn run() {
             tts_set,
             brain_attach_screen,
             brain_clear_attachment,
+            brain_attach_image,
+            read_image_file,
             brain_set_mode,
             brain_set_permissions,
             brain_new_chat,
