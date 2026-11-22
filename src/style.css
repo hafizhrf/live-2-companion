@@ -513,6 +513,50 @@ body.asking .pill {
   opacity: 0;
 }
 
+/* Asleep: "z"s float up from her head one at a time, in the status text's style (sleep.ts). */
+.zzz {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.zzz .z {
+  --stroke: #23977f;
+  position: absolute;
+  color: #fff;
+  font: 700 calc(17px * var(--ui) * var(--size, 1)) / 1 "Fredoka Variable", "Fredoka", system-ui, sans-serif;
+  -webkit-text-stroke: calc(4.5px * var(--ui)) var(--stroke);
+  paint-order: stroke fill;
+  filter: drop-shadow(0 calc(2px * var(--ui)) calc(2.5px * var(--ui)) rgba(10, 40, 34, 0.35));
+  transform-origin: center;
+  animation: zzz-float 3.2s ease-out forwards;
+}
+
+@keyframes zzz-float {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0.4em) scale(0.3) rotate(-14deg);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(calc(var(--drift) * 0.15), -0.2em) scale(1) rotate(var(--tilt));
+  }
+  55% {
+    transform: translate(calc(var(--drift) * 0.55), -2.4em) scale(1.05) rotate(calc(var(--tilt) * -0.6));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--drift), -4.6em) scale(1.15) rotate(var(--tilt));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zzz .z {
+    animation-duration: 0.01s;
+  }
+}
+
 /* *Roleplay actions* in the bubble: narration, not speech. */
 .bubble .w.act {
   font-style: italic;

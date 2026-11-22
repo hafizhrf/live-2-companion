@@ -18,7 +18,11 @@ const LETTER_IN_MS = 460;
 const HOLD_MIN_MS = 2200;
 const HOLD_MAX_MS = 8000;
 const HOLD_PER_CHAR_MS = 38;
-const MORE_HOLD_MS = 12000;
+const MORE_HOLD_MS = 8000;
+/** After a voiced line's audio ended: time to finish reading it, by its length (ms). */
+const LINGER_MIN_MS = 1200;
+const LINGER_MAX_MS = 3500;
+const LINGER_PER_CHAR_MS = 15;
 const SWAP_MS = 140;
 const HEIGHT_MS = 380;
 /** Gap kept between the bubble and the edge of the screen/window (CSS px). */
@@ -51,6 +55,8 @@ export class Bubble {
   private queue: Line[] = [];
   /** The line on screen is voiced: the next voiced line replaces it as soon as it is revealed. */
   private currentVoiced = false;
+  /** The line on screen (trimmed subtitle text). */
+  private currentText = "";
   private timers: number[] = [];
   /** Moves on to the next line (or hides); kept apart so re-scheduling never stops a reveal. */
   private advanceTimer: number | undefined;
@@ -153,6 +159,19 @@ export class Bubble {
     // The voice paces the lines: its next line replaces the previous one as soon as the previous
     // audio has ended (which is when the voice hands it over), without a reading pause.
     else if (voicedMs !== undefined && this.currentVoiced && this.queue.length === 1) this.next();
+  }
+
+  /**
+   * The audio of `text` has ended. If it is the last line on screen, the bubble closes after a
+   * short linger, instead of the length estimated when the line started (which runs long for
+   * long lines, e.g. when the audio came in slowly). "Details ›" keeps its own hold.
+   */
+  heard(text: string): void {
+    if (!this.showing || !this.currentVoiced || this.currentText !== text.trim()) return;
+    if (this.queue.length > 0 || this.moreWanted || this.bubble.classList.contains("has-more")) return;
+    const linger = Math.min(LINGER_MAX_MS, Math.max(LINGER_MIN_MS, text.length * LINGER_PER_CHAR_MS));
+    // The reveal may still be running (a short line): never close before it is all there.
+    this.advanceIn(Math.max(linger, this.revealEnd - performance.now() + LINGER_MIN_MS));
   }
 
   /**
@@ -316,6 +335,7 @@ export class Bubble {
   private present({ text: line, voicedMs }: Line): void {
     const wasShowing = this.showing;
     this.currentVoiced = voicedMs !== undefined;
+    this.currentText = line.trim();
     const from = wasShowing ? this.clip.offsetHeight : 0;
 
     // Build the letters (invisible) so the final height is known before revealing them. Words

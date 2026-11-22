@@ -23,6 +23,8 @@ interface Config {
     rotateIdleMins: number;
     rotatePromptTokens: number;
     language: "en" | "id" | "auto";
+    dailyBudgetUsd: number;
+    answerCache: boolean;
   };
   tts: {
     enabled: boolean;
@@ -89,7 +91,8 @@ type Row =
   | { kind: "ears"; label: string }
   | { kind: "claude" }
   | { kind: "usage" }
-  | { kind: "spotify" };
+  | { kind: "spotify" }
+  | { kind: "memory" };
 
 /** Usage meter (usage.rs): today's totals and the latest turns. */
 interface UsageTotals {
@@ -318,12 +321,32 @@ const SECTIONS: Section[] = [
         set: (v) => ({ brain: { rotatePromptTokens: v * 1000 } }),
       },
       {
-        kind: "buttons",
-        label: "Her memory",
-        desc: "Her notes (user.md, notes.md) and the archive of everything said, stored only on this computer.",
-        buttons: [{ label: "Open folder", run: () => open("memory") }],
+        kind: "choice",
+        label: "Daily budget",
+        desc: "A soft cap on today's Claude use (list prices, see Usage). Past it she answers with the fast model and uses ready-made remarks until tomorrow.",
+        options: [
+          { value: "0", label: "Off" },
+          { value: "0.5", label: "$0.50" },
+          { value: "1", label: "$1" },
+          { value: "2", label: "$2" },
+          { value: "5", label: "$5" },
+          { value: "10", label: "$10" },
+        ],
+        get: (c) => String(c.brain.dailyBudgetUsd),
+        set: (v) => ({ brain: { dailyBudgetUsd: Number(v) } }),
+      },
+      {
+        kind: "toggle",
+        label: "Reuse answers",
+        desc: "The exact same general question (\"what is a monad?\") gets her saved answer instead of asking Claude again, for a week. Never for personal, screen, laptop or time-sensitive questions. Ask again right away for a fresh answer.",
+        get: (c) => c.brain.answerCache,
+        set: (v) => ({ brain: { answerCache: v } }),
       },
     ],
+  },
+  {
+    title: "Memory",
+    rows: [{ kind: "memory" }],
   },
   {
     title: "Voice",
@@ -599,6 +622,103 @@ function spotifyRows(c: Config): HTMLElement[] {
   });
   conn.append(text, btn);
   return [idRow, conn];
+}
+
+/** Settings → Memory (settings.rs memory_*). */
+interface MemoryOverview {
+  user: string[];
+  notes: string[];
+  userLimit: number;
+  notesLimit: number;
+  messages: number;
+  answers: number;
+  bytes: number;
+}
+let memory: MemoryOverview | null = null;
+
+async function loadMemory(): Promise<void> {
+  memory = await invoke<MemoryOverview>("memory_overview").catch(() => null);
+}
+
+function memoryRows(): HTMLElement[] {
+  const m = memory;
+  if (!m) return [];
+  const kb = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+  const action = (label: string, run: () => Promise<void>, primary = false) => {
+    const b = el("button", primary ? "btn allow" : "btn", label);
+    b.addEventListener("click", () => void run().catch((err) => toast(String(err), true)));
+    return b;
+  };
+
+  const top = el("div", "row");
+  const text = el("div", "row-text");
+  text.append(
+    el("div", "row-label", `${m.messages} message${m.messages === 1 ? "" : "s"} remembered (${kb(m.bytes)})`),
+    el("div", "row-desc", `Everything said, searchable by her, only on this computer. ${m.answers} saved answer${m.answers === 1 ? "" : "s"}.`),
+  );
+  const buttons = el("div", "buttons");
+  buttons.append(
+    action("Export…", async () => {
+      const path = await invoke<string | null>("memory_export");
+      if (path) toast(`Saved to ${path}`);
+    }),
+    action("Open folder", () => open("memory").then(() => {})),
+    action("Clear saved answers", async () => {
+      memory = await invoke<MemoryOverview>("memory_clear_answers");
+      toast("Saved answers cleared");
+      render();
+    }),
+  );
+  top.append(text, buttons);
+
+  const noteRows = (file: "user" | "notes", title: string, list: string[], limit: number) => {
+    const row = el("div", "row wide");
+    const head = el("div", "row-text");
+    const used = list.join("\n§\n").length;
+    head.append(
+      el("div", "row-label", title),
+      el("div", "row-desc", `${used} / ${limit} characters. She writes these herself; edits apply from her next session.`),
+    );
+    const store = async (entries: string[]) => {
+      try {
+        memory = await invoke<MemoryOverview>("memory_set_entries", { file, entries });
+        toast("Saved");
+      } catch (err) {
+        toast(String(err), true);
+      }
+      render();
+    };
+    const box = el("div", "mem-list");
+    list.forEach((entry, i) => {
+      const line = el("div", "mem-entry");
+      const input = el("input", "text-input");
+      input.value = entry;
+      input.spellcheck = false;
+      input.addEventListener("change", () => void store(list.map((e, j) => (j === i ? input.value : e))));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") input.blur();
+      });
+      const del = el("button", "btn", "Delete");
+      del.addEventListener("click", () => void store(list.filter((_, j) => j !== i)));
+      line.append(input, del);
+      box.append(line);
+    });
+    const add = el("input", "text-input");
+    add.placeholder = list.length ? "Add an entry…" : "Nothing yet. Add an entry…";
+    add.spellcheck = false;
+    add.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && add.value.trim()) void store([...list, add.value.trim()]);
+    });
+    box.append(add);
+    row.append(head, box);
+    return row;
+  };
+
+  return [
+    top,
+    noteRows("user", "About you (user.md)", m.user, m.userLimit),
+    noteRows("notes", "Her notes (notes.md)", m.notes, m.notesLimit),
+  ];
 }
 
 /** Today's usage (since local midnight). */
@@ -901,6 +1021,7 @@ function control(row: Row, c: Config): HTMLElement {
     case "claude":
     case "usage":
     case "spotify":
+    case "memory":
       return claudeRow(claude, () => void checkClaude());
     case "engine": {
       const wrap = el("div", "engine");
@@ -996,6 +1117,10 @@ function render(): void {
         card.append(...spotifyRows(c));
         continue;
       }
+      if (row.kind === "memory") {
+        card.append(...memoryRows());
+        continue;
+      }
       const wide = row.kind === "list" || row.kind === "text";
       const line = el("div", `row${wide ? " wide" : ""}`);
       const text = el("div", "row-text");
@@ -1035,6 +1160,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
   ears = await invoke<EarsState>("listen_setup_status");
   await loadUsage();
   await loadSpotify();
+  await loadMemory();
   render();
   void checkClaude();
   await listen<EngineState>("voice:setup", (e) => {
@@ -1058,5 +1184,6 @@ export async function refreshSettings(): Promise<void> {
   engine = await invoke<EngineState>("voice_setup_status");
   ears = await invoke<EarsState>("listen_setup_status");
   await loadUsage();
+  await loadMemory();
   render();
 }

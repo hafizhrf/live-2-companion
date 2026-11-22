@@ -74,11 +74,17 @@ fn tools() -> Vec<Value> {
     let mut tools = vec![
             json!({
                 "name": "capture_screen",
-                "description": "Take a screenshot of the monitor the user is currently working on \
-                    (the one with the focused window). Use it whenever the user asks about \
-                    something on their screen. The floating anime girl in a corner is you, the \
-                    companion widget — ignore her.",
-                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                "description": "Take a screenshot of what the user is working on. Use it whenever \
+                    the user asks about something on their screen. By default only their focused \
+                    window (smaller, cheaper); use `scope: \"monitor\"` for the whole screen when \
+                    the question is about something outside that window, or the window shot was \
+                    not enough. The floating anime girl in a corner is you, the companion widget \
+                    — ignore her.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "scope": { "type": "string", "enum": ["window", "monitor"], "description": "window (default) or monitor" } },
+                    "additionalProperties": false,
+                },
             }),
             json!({
                 "name": "active_window_info",
@@ -113,20 +119,24 @@ fn call_tool(name: &str, args: &Value) -> Value {
         }
     }
     match name {
-        "capture_screen" => match screen::capture_active_monitor() {
-            Ok(shot) => {
-                let window = screen::active_window()
-                    .map(|w| format!(" Focused window: {} — \"{}\".", w.app, w.title))
-                    .unwrap_or_default();
-                json!({ "content": [
-                    { "type": "image", "data": shot.jpeg_b64, "mimeType": "image/jpeg" },
-                    { "type": "text", "text": format!(
-                        "Screenshot of monitor \"{}\" ({}x{} after downscaling).{window}",
-                        shot.monitor, shot.width, shot.height) },
-                ]})
+        "capture_screen" => {
+            let whole = args.get("scope").and_then(Value::as_str) == Some("monitor");
+            let shot = if whole { screen::capture_active_monitor() } else { screen::capture_active_window() };
+            match shot {
+                Ok(shot) => {
+                    let window = screen::active_window()
+                        .map(|w| format!(" Focused window: {} — \"{}\".", w.app, w.title))
+                        .unwrap_or_default();
+                    json!({ "content": [
+                        { "type": "image", "data": shot.jpeg_b64, "mimeType": "image/jpeg" },
+                        { "type": "text", "text": format!(
+                            "Screenshot of {} ({}x{} after downscaling).{window}",
+                            shot.monitor, shot.width, shot.height) },
+                    ]})
+                }
+                Err(e) => tool_error(&e),
             }
-            Err(e) => tool_error(&e),
-        },
+        }
         "active_window_info" => match screen::active_window() {
             Some(w) => json!({ "content": [
                 { "type": "text", "text": serde_json::to_string_pretty(&w).unwrap_or_default() }

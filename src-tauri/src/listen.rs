@@ -193,7 +193,26 @@ impl Listen {
         });
     }
 
+    /// Speech to text. With "Detect automatically", Whisper can pick any of ~100 languages and,
+    /// on short or unclear speech, lands on one nobody spoke (and then invents a sentence in it,
+    /// e.g. French "Merci beaucoup pour votre attention."). Only Indonesian, English and
+    /// Japanese are accepted: anything else is transcribed again in the conversation language.
     fn transcribe(&self, app: &AppHandle, wav: &[u8]) -> Result<String, String> {
+        let spoken = app.state::<ConfigState>().snapshot().listen.language;
+        if spoken.trim() != "auto" {
+            return Ok(self.inference(app, wav, None)?.0);
+        }
+        let (text, detected) = self.inference(app, wav, None)?;
+        if detected.as_deref().map_or(true, |l| ["en", "english", "id", "indonesian", "ja", "japanese"].contains(&l)) {
+            return Ok(text);
+        }
+        let fallback = crate::brain::subtitle_language(app);
+        eprintln!("[listen] heard {detected:?} ({text:?}); again as {fallback}");
+        Ok(self.inference(app, wav, Some(fallback))?.0)
+    }
+
+    /// One request to the engine: the transcript and the language it detected.
+    fn inference(&self, app: &AppHandle, wav: &[u8], language: Option<&str>) -> Result<(String, Option<String>), String> {
         let port = self.ensure_server(app)?;
         *self.last_used.lock().unwrap() = Some(Instant::now());
         let boundary = "----huohuo-ear-7f3a";
@@ -201,8 +220,11 @@ impl Listen {
         let field = |body: &mut Vec<u8>, name: &str, value: &str| {
             body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
         };
-        field(&mut body, "response_format", "json");
+        field(&mut body, "response_format", "verbose_json");
         field(&mut body, "temperature", "0.0");
+        if let Some(language) = language {
+            field(&mut body, "language", language);
+        }
         body.extend(
             format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
                 .as_bytes(),
@@ -218,7 +240,8 @@ impl Listen {
             .map_err(|e| format!("The speech engine did not answer: {e}"))?;
         let text = resp.body_mut().read_to_string().unwrap_or_default();
         let v: Value = serde_json::from_str(&text).map_err(|_| format!("The speech engine said: {text}"))?;
-        Ok(clean_transcript(v["text"].as_str().unwrap_or_default()))
+        let detected = v["language"].as_str().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty());
+        Ok((clean_transcript(v["text"].as_str().unwrap_or_default()), detected))
     }
 
     /// The running server's port, starting it if necessary (the ears must be set up).
@@ -521,8 +544,27 @@ fn clean_transcript(text: &str) -> String {
     }
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = out.to_lowercase();
-    let invented = ["thank you.", "thanks for watching!", "thank you for watching.", "you", "."];
-    if invented.contains(&lower.as_str()) {
+    // Subtitle credits and outros from its training videos, in the languages it drifts into.
+    let invented = [
+        "thank you.",
+        "thanks for watching!",
+        "thank you for watching.",
+        "you",
+        ".",
+        "merci beaucoup pour votre attention.",
+        "merci d'avoir regardé cette vidéo.",
+        "merci.",
+        "terima kasih.",
+        "terima kasih telah menonton.",
+        "terima kasih sudah menonton.",
+        "ご視聴ありがとうございました",
+        "ご視聴ありがとうございました。",
+        "untertitel im auftrag des zdf, 2017",
+        "untertitel der amara.org-community",
+        "sous-titres réalisés par la communauté d'amara.org",
+        "sottotitoli creati dalla comunità amara.org",
+    ];
+    if invented.contains(&lower.as_str()) || lower.contains("amara.org") {
         return String::new();
     }
     out
@@ -648,6 +690,7 @@ mod tests {
     fn transcript_cleanup() {
         assert_eq!(clean_transcript(" [BLANK_AUDIO] "), "");
         assert_eq!(clean_transcript(" Thank you."), "");
+        assert_eq!(clean_transcript(" Merci beaucoup pour votre attention."), "");
         assert_eq!(clean_transcript(" (music) Volume 30, please."), "Volume 30, please.");
     }
 }

@@ -76,6 +76,29 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
 }
 
+/// Start of the local day (midnight) as unix ms.
+pub fn local_midnight_ms() -> u64 {
+    let now = now_ms();
+    #[cfg(windows)]
+    let since_midnight = {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let t = unsafe { GetLocalTime() };
+        ((t.wHour as u64 * 60 + t.wMinute as u64) * 60 + t.wSecond as u64) * 1000 + t.wMilliseconds as u64
+    };
+    #[cfg(not(windows))]
+    let since_midnight = std::process::Command::new("date")
+        .arg("+%H %M %S")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| {
+            let p: Vec<u64> = s.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            (p.len() == 3).then(|| ((p[0] * 60 + p[1]) * 60 + p[2]) * 1000)
+        })
+        .unwrap_or(now % 86_400_000);
+    now.saturating_sub(since_midnight)
+}
+
 fn log_path(app: &AppHandle) -> Option<PathBuf> {
     let dir = app.path().app_data_dir().ok()?;
     std::fs::create_dir_all(&dir).ok()?;
@@ -141,6 +164,11 @@ impl Usage {
         if let Err(e) = written {
             eprintln!("[usage] could not write {}: {e}", path.display());
         }
+    }
+
+    /// What Claude cost today so far (USD at list price).
+    pub fn spent_today(&self, app: &AppHandle) -> f64 {
+        summarize(&self.read(app), local_midnight_ms()).today.cost_usd
     }
 
     fn read(&self, app: &AppHandle) -> Vec<TurnRecord> {

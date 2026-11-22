@@ -217,20 +217,37 @@ export class Rig {
     this.drowsyTarget = Math.min(Math.max(level, 0), 1);
   }
 
+  private sleepTarget = 0;
+  private sleep = 0;
+
+  /** Asleep (late at night, user away): eyes closed, head drooping. Eases in and out. */
+  setAsleep(on: boolean): void {
+    this.sleepTarget = on ? 1 : 0;
+  }
+
   private applyDrowsiness(values: Float32Array, dt: number): void {
     this.drowsy += (this.drowsyTarget - this.drowsy) * (1 - Math.exp(-dt / 2)); // drifts slowly
+    // Falls asleep slowly, wakes up quicker.
+    const tau = this.sleepTarget > this.sleep ? 2.5 : 0.6;
+    this.sleep += (this.sleepTarget - this.sleep) * (1 - Math.exp(-dt / tau));
     // Wide awake while startled/dizzy: the round white eyes must not be half closed.
     const d = this.dizzy || this.awake ? 0 : this.drowsy;
-    if (d < 0.01) return;
+    const s = this.dizzy || this.awake ? 0 : this.sleep;
+    if (d < 0.01 && s < 0.01) return;
     const set = (id: string, f: (v: number) => number) => {
       const i = this.paramIndex.get(id);
       if (i !== undefined) values[i] = f(values[i]);
     };
-    set("ParamEyeLOpen", (v) => v * (1 - 0.5 * d)); // multiplicative: blinking still works
-    set("ParamEyeROpen", (v) => v * (1 - 0.5 * d));
-    set("ParamBrowLY", (v) => v - 0.4 * d);
-    set("ParamBrowRY", (v) => v - 0.4 * d);
+    // Multiplicative: blinking still works while drowsy; asleep closes them completely.
+    const open = (1 - 0.5 * d) * (1 - s);
+    set("ParamEyeLOpen", (v) => v * open);
+    set("ParamEyeROpen", (v) => v * open);
+    set("ParamBrowLY", (v) => v - 0.4 * d - 0.2 * s);
+    set("ParamBrowRY", (v) => v - 0.4 * d - 0.2 * s);
     set("ParamMouthForm", (v) => v - 0.15 * d);
+    // Asleep: the head droops and leans a little to one side.
+    set("ParamAngleY", (v) => v - 14 * s);
+    set("ParamAngleZ", (v) => v + 7 * s);
   }
 
   // ---------------------------------------------------------------- dizzy (spun around)

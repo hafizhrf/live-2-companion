@@ -57,7 +57,12 @@ fn open(data_dir: &Path) -> rusqlite::Result<Connection> {
          CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
              INSERT INTO messages_fts (rowid, text) VALUES (new.id, new.text);
          END;
-         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);",
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE IF NOT EXISTS answers (
+             question TEXT PRIMARY KEY,
+             ts INTEGER NOT NULL,
+             answer TEXT NOT NULL
+         );",
     )?;
     migrate(&db, &dir)?;
     Ok(db)
@@ -315,6 +320,77 @@ pub fn search(data_dir: &Path, query: &str, limit: usize) -> rusqlite::Result<Ve
     Ok(groups)
 }
 
+// ---------------------------------------------------------------- answer cache
+
+/// Saved answers are reused this long.
+pub const ANSWER_MAX_AGE_MS: u64 = 7 * 24 * 3600 * 1000;
+
+/// Words that make a question personal, about the screen or laptop, or time-sensitive: those
+/// are never answered from the cache (whole words, English and Indonesian).
+const NOT_CACHEABLE: &[&str] = &[
+    // personal / about her / deictic
+    "i", "im", "me", "my", "mine", "we", "our", "you", "your", "yours", "this", "that", "these",
+    // ("itu" stays allowed: "apa itu docker?" is the usual general question.)
+    "those", "here", "aku", "saya", "ku", "kamu", "mu", "kita", "kami", "ini", "sini",
+    // screen, laptop, files, actions
+    "screen", "layar", "laptop", "computer", "pc", "file", "files", "folder", "open", "buka",
+    "run", "jalankan", "install", "play", "putar", "remind", "ingatkan", "window", "app",
+    // time-sensitive
+    "now", "today", "tonight", "tomorrow", "yesterday", "latest", "current", "currently",
+    "recent", "news", "price", "prices", "weather", "time", "date", "score", "sekarang", "hari",
+    "besok", "kemarin", "terbaru", "berita", "harga", "cuaca", "jam", "tanggal", "skor",
+    // mini-games and timers (a replay would say the words but start nothing)
+    "count", "countdown", "timer", "hitung", "hitungan", "game", "games", "main", "hide",
+    "seek", "petak", "umpet", "menit", "minute", "minutes", "detik", "second", "seconds",
+];
+
+/// The cache key of a general question (normalized text + subtitle language), or None when
+/// it must go to Claude: too short or long, personal, about the screen/laptop, or about now.
+pub fn answer_key(question: &str, lang: &str) -> Option<String> {
+    let words: Vec<String> = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words.len() < 3 || words.len() > 30 || words.iter().any(|w| NOT_CACHEABLE.contains(&w.as_str())) {
+        return None;
+    }
+    Some(format!("{}|{lang}", words.join(" ")))
+}
+
+/// A saved answer: her mood, spoken lines (subtitle, Japanese) and detail.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedAnswer {
+    pub mood: Option<String>,
+    pub says: Vec<(String, Option<String>)>,
+    pub detail: String,
+}
+
+pub fn save_answer(data_dir: &Path, key: &str, answer: &SavedAnswer, now_ms: u64) {
+    let result = open(data_dir).and_then(|db| {
+        db.execute(
+            "INSERT OR REPLACE INTO answers (question, ts, answer) VALUES (?1, ?2, ?3)",
+            params![key, now_ms as i64, serde_json::to_string(answer).unwrap_or_default()],
+        )
+    });
+    if let Err(e) = result {
+        eprintln!("[memory] could not save the answer: {e}");
+    }
+}
+
+/// The saved answer for `key` if it is younger than `max_age_ms`.
+pub fn saved_answer(data_dir: &Path, key: &str, now_ms: u64, max_age_ms: u64) -> Option<SavedAnswer> {
+    let db = open(data_dir).ok()?;
+    let (ts, json): (i64, String) =
+        db.query_row("SELECT ts, answer FROM answers WHERE question = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    (now_ms.saturating_sub(ts as u64) <= max_age_ms).then(|| serde_json::from_str(&json).ok()).flatten()
+}
+
+/// Forget every saved answer; returns how many there were.
+pub fn clear_answers(data_dir: &Path) -> Result<usize, String> {
+    open(data_dir).and_then(|db| db.execute("DELETE FROM answers", [])).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------- note files
 
 #[derive(Clone, Copy)]
@@ -411,6 +487,66 @@ pub fn save(data_dir: &Path, which: Notes, action: &str, text: &str, old: &str) 
     }
     write_entries(data_dir, which, &list)?;
     Ok(format!("Saved. The file is now {size}/{} characters; it is used from the next session on.", which.limit()))
+}
+
+/// Replace a note file's entries (Settings → Memory edits), within its size limit.
+pub fn set_entries(data_dir: &Path, which: Notes, entries: &[String]) -> Result<(), String> {
+    let list: Vec<String> =
+        entries.iter().map(|e| e.trim().replace('§', "")).filter(|e| !e.is_empty()).collect();
+    let size = list.join(ENTRY_SEP).chars().count();
+    if size > which.limit() {
+        return Err(format!("Too long: {size} of {} characters. Shorten or remove an entry.", which.limit()));
+    }
+    write_entries(data_dir, which, &list)
+}
+
+/// What Settings → Memory shows: both note files and the archive's size.
+pub fn overview(data_dir: &Path) -> Value {
+    let (messages, answers) = open(data_dir)
+        .and_then(|db| {
+            let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+            Ok((count("SELECT count(*) FROM messages")?, count("SELECT count(*) FROM answers")?))
+        })
+        .unwrap_or_default();
+    let bytes = std::fs::metadata(dir(data_dir).join("memory.db")).map(|m| m.len()).unwrap_or_default();
+    json!({
+        "user": entries(data_dir, Notes::User),
+        "notes": entries(data_dir, Notes::Notes),
+        "userLimit": USER_LIMIT,
+        "notesLimit": NOTES_LIMIT,
+        "messages": messages,
+        "answers": answers,
+        "bytes": bytes,
+    })
+}
+
+/// Everything she remembers as one JSON file: both note files and every archived message.
+pub fn export(data_dir: &Path, to: &Path) -> Result<usize, String> {
+    let db = open(data_dir).map_err(|e| e.to_string())?;
+    let mut stmt = db
+        .prepare("SELECT session, ts, role, job, text, lang FROM messages ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let messages: Vec<Value> = stmt
+        .query_map([], |r| {
+            Ok(json!({ "session": r.get::<_, String>(0)?, "ts": r.get::<_, i64>(1)?, "role": r.get::<_, String>(2)?,
+                       "job": r.get::<_, String>(3)?, "text": r.get::<_, String>(4)?, "lang": r.get::<_, String>(5)? }))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let count = messages.len();
+    let out = json!({
+        "exported": crate::usage::now_ms(),
+        "user": entries(data_dir, Notes::User),
+        "notes": entries(data_dir, Notes::Notes),
+        "messages": messages,
+    });
+    std::fs::write(to, serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+pub fn parse_notes(name: &str) -> Option<Notes> {
+    Notes::parse(name)
 }
 
 // ---------------------------------------------------------------- the brief
@@ -739,6 +875,47 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(parse_transcript(&two, "s").len(), 2, "a hidden prompt separates two answers");
+    }
+
+    #[test]
+    fn only_general_questions_are_cached() {
+        assert_eq!(answer_key("What is a monad in Haskell?", "en").as_deref(), Some("what is a monad in haskell|en"));
+        assert_eq!(answer_key("apa itu docker compose?", "id").as_deref(), Some("apa itu docker compose|id"));
+        assert_ne!(answer_key("what is rust", "en"), answer_key("what is rust", "id"), "one per language");
+        assert_eq!(answer_key("count to 5", "en"), None, "a game is never replayed");
+        assert_eq!(answer_key("ayo main petak umpet", "id"), None);
+        for q in [
+            "what's on my screen?",        // screen, personal
+            "what time is it in Tokyo?",   // time-sensitive
+            "how are you today?",          // about her, today
+            "buka folder downloads dong",  // laptop action
+            "berapa harga bitcoin sekarang", // price, now
+            "hi",                          // too short
+        ] {
+            assert_eq!(answer_key(q, "en"), None, "{q}");
+        }
+    }
+
+    #[test]
+    fn saved_answers_expire_and_clear() {
+        let dir = temp_dir("answers");
+        let a = SavedAnswer { mood: Some("happy".into()), says: vec![("Hi!".into(), Some("やあ".into()))], detail: String::new() };
+        save_answer(&dir, "k|en", &a, 1_000);
+        assert_eq!(saved_answer(&dir, "k|en", 2_000, 5_000), Some(a));
+        assert_eq!(saved_answer(&dir, "k|en", 10_000, 5_000), None, "too old");
+        assert_eq!(clear_answers(&dir).unwrap(), 1);
+        assert_eq!(overview(&dir)["answers"], 0);
+    }
+
+    #[test]
+    fn notes_can_be_edited_as_a_list() {
+        let dir = temp_dir("set");
+        set_entries(&dir, Notes::Notes, &["Project: Sakura".into(), "  ".into(), "Likes § tea".into()]).unwrap();
+        assert_eq!(entries(&dir, Notes::Notes), ["Project: Sakura", "Likes  tea"]);
+        assert!(set_entries(&dir, Notes::User, &["x".repeat(USER_LIMIT + 1)]).is_err());
+        let out = dir.join("export.json");
+        assert_eq!(export(&dir, &out).unwrap(), 0);
+        assert!(std::fs::read_to_string(out).unwrap().contains("Project: Sakura"));
     }
 
     #[test]

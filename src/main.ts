@@ -31,6 +31,8 @@ import {
   type SubtitleLang,
 } from "./easter";
 import { Voice, tts } from "./voice";
+import { ALL_GAME_LINES, Games } from "./games";
+import { ASLEEP_AFTER_MS, Zzz, isNight } from "./sleep";
 
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -183,6 +185,11 @@ async function wireBrain(stage: Stage, tester: AlphaHitTester): Promise<{ bubble
     if (isMood(mood)) stage.playMood(mood, 0);
   };
   await brain.on.mood(({ mood }) => voice.mood(mood));
+  // A beat of silence between her lines (`@pause` in her answer).
+  await brain.on.pause(({ ms }) => voice.pause(ms));
+  // Notices ("My ears are ready!", the daily budget, a failed screenshot) show in her bubble
+  // as a subtitle, also when the palette is closed.
+  await brain.on.notice(({ text }) => voice.speak({ en: text, jp: null }));
   await brain.on.status((status) => {
     bubble.status(status);
     const wasBusy = lastState === "thinking" || lastState === "tool";
@@ -233,6 +240,10 @@ async function boot(): Promise<void> {
   // Eyes follow the cursor, except while she talks: then she looks at the user.
   let talking = false;
   let cursor: { x: number; y: number } | null = null;
+  // A running mini-game steers her eyes instead of the cursor (set up below).
+  let games: Games | null = null;
+  // Asleep (late at night, the user away): eyes closed, she does not follow the cursor.
+  let asleep = false;
   // Easter egg: circle the cursor around her head and she gets dizzy (wired up below).
   let onSpin = () => {};
   let onStare = () => {};
@@ -242,7 +253,7 @@ async function boot(): Promise<void> {
   await ipc.onCursor(({ x, y }) => {
     tester.request(x, y);
     cursor = { x, y };
-    if (!talking) stage.lookAt(x, y);
+    if (!talking && !games?.ownsEyes && !asleep) stage.lookAt(x, y);
     spinner.feed(x, y, stage.headArea);
     starer.feed(x, y, stage.headArea);
     cursorMovedAt = performance.now();
@@ -264,9 +275,16 @@ async function boot(): Promise<void> {
   let onRepeatPoke = (_n: number) => {};
   let onPat = (_x: number, _y: number) => {};
   let onPatEnd = () => {};
+  // Interacting with her keeps her awake late at night (and wakes her: wired up below).
+  let touched = (_startled: boolean) => {};
   attachDragAndClick(canvas, {
     isHead: onHead,
     onClick: (x, y) => {
+      if (asleep) {
+        touched(true); // a click only wakes her up
+        return;
+      }
+      touched(false);
       const zone = onHead(x, y) ? "head" : "body";
       const n = taps.tap(zone);
       if (n === 1) {
@@ -280,6 +298,7 @@ async function boot(): Promise<void> {
     },
     onPatMove: (x, y) => {
       tester.hold = true; // keep the mouse while rubbing, even over transparent pixels
+      touched(asleep);
       onPat(x, y);
     },
     onPatEnd: () => {
@@ -308,8 +327,29 @@ async function boot(): Promise<void> {
     if (entry.role === "user") refreshLang();
   });
   const sayReady = (lines: Line[]) => voice.speak(localize(pick(lines), subtitleLang), true); // voice cached on disk
+
+  // Mini-games (`@game …` in her answer): they start once the lines before them are spoken.
+  const gameHost = new Games({
+    say: (line) => voice.speak(localize(line, subtitleLang), true),
+    lang: () => subtitleLang,
+    spoken: () => voice.spoken(),
+    lookAt: (x, y) => {
+      stage.setLookAtViewer(false); // "look at the user" would hold her eyes in the middle
+      stage.lookAt(x, y);
+    },
+    playMood: (mood, holdMs) => stage.playMood(mood, holdMs),
+    clearMood: () => stage.clearMood(),
+    cursor: () => cursor,
+    status: (label, count) => bubble.ear(label, count ?? null),
+  });
+  games = gameHost;
+  await brain.on.game(({ name, arg }) => voice.afterLines(() => gameHost.start(name, arg)));
+  await brain.on.reset(() => gameHost.stop());
+  await brain.on.entry((entry) => {
+    if (entry.role === "user") gameHost.stop(); // the user said something: the game is over
+  });
   const eggSay = (lines: Line[], mood?: Mood) => {
-    if (eggBusy()) return;
+    if (eggBusy() || asleep) return; // asleep: no chatter, no "welcome back"
     if (mood) stage.playMood(mood, 7000);
     sayReady(lines);
   };
@@ -356,7 +396,55 @@ async function boot(): Promise<void> {
     if (pats.strokes > 0 && !talking) stage.clearMood();
     pats.reset();
   };
-  await listen("easter:welcome-back", () => eggSay(LINES.welcomeBack, "happy"));
+  // Late at night (after midnight) she gets sleepier (drowsiness above) and, after 5 minutes in
+  // which nobody paid her any attention, falls asleep — also while the user works on the PC.
+  // "z"s float up from her head. Clicking, patting or moving her, a message or push-to-talk
+  // wakes her; a click or pat startles her awake with a line.
+  let lastWithHer = performance.now();
+  let wokeAt = -Infinity;
+  const zzz = new Zzz(() => stage.headTop);
+  const setAsleep = (on: boolean, startled = false) => {
+    if (on === asleep) return;
+    asleep = on;
+    stage.setAsleep(on);
+    if (on) {
+      zzz.start();
+      stage.setLookAtViewer(false);
+      stage.lookAt(stage.headArea.x, stage.headArea.y); // eyes straight ahead, then closed
+    } else {
+      zzz.stop();
+      wokeAt = performance.now();
+      if (cursor) stage.lookAt(cursor.x, cursor.y);
+      if (startled) eggSay(LINES.wakeUp, "shy");
+    }
+  };
+  touched = (startled) => {
+    lastWithHer = performance.now();
+    setAsleep(false, startled);
+  };
+  window.setTimeout(() => setAsleep(true), 3000); // TEMP: force her asleep once to preview it — remove
+  window.setInterval(() => {
+    const quiet = performance.now() - lastWithHer >= ASLEEP_AFTER_MS;
+    const free = !talking && !eggBusy() && !games?.ownsEyes;
+    if (!isNight()) setAsleep(false);
+    else if (quiet && free) setAsleep(true);
+  }, 15_000);
+  // Talking with her wakes her without the startled line (her answer is on its way).
+  await brain.on.entry((entry) => {
+    if (entry.role === "user") touched(false);
+  });
+  await brain.on.status((s) => {
+    if (isBusy(s) && !s.quiet) touched(false);
+  });
+  await listen<{ state: string }>("listen:state", ({ payload }) => {
+    if (payload.state === "listening") touched(false);
+  });
+  await getCurrentWindow().onMoved(() => touched(false)); // dragged around
+
+  // Waking up already greets them: no second "welcome back" right after.
+  await listen("easter:welcome-back", () => {
+    if (performance.now() - wokeAt > 10_000) eggSay(LINES.welcomeBack, "happy");
+  });
   // Start-up greeting when Claude is not ready (otherwise Claude writes it).
   await listen<{ awaySecs: number | null }>("easter:greet", ({ payload }) => {
     const lines = greetingLines(payload.awaySecs);
@@ -380,7 +468,7 @@ async function boot(): Promise<void> {
   startSleepiness({
     setDrowsiness: (level) => stage.setDrowsiness(level),
     doze: () => stage.doze(),
-    busy: () => talking || eggBusy(),
+    busy: () => talking || eggBusy() || asleep,
     // Only if they are actually still up (moved the mouse in the last few minutes).
     bedtime: () => {
       if (performance.now() - cursorMovedAt < 3 * 60_000) eggSay(LINES.bedtime, "sleepy");
@@ -396,6 +484,7 @@ async function boot(): Promise<void> {
       Object.values(rest),
       [DIZZY_LINES],
       Object.values(CHATTER),
+      [ALL_GAME_LINES],
     ].flat(2);
     const texts = [...new Set(reserved.map((s) => s.jp?.trim()).filter((t): t is string => !!t))];
     void invoke("tts_prerender", { texts }).catch(() => {});
@@ -412,6 +501,7 @@ async function boot(): Promise<void> {
   });
   bubble.onShowChange = (shown) => {
     talking = shown;
+    if (games?.ownsEyes) return; // a game: her eyes search the screen while she talks
     stage.setLookAtViewer(shown);
     if (!shown) stage.clearMood(); // done talking: relax the face
     if (!shown && cursor) stage.lookAt(cursor.x, cursor.y);

@@ -182,6 +182,10 @@ export const LINES = {
       jp: "は、はじめまして！フォフォです。よろしくお願いします…頑張ります！",
     },
   ],
+  wakeUp: [
+    { en: "Hwah…! I-I wasn't sleeping! Really!", id: "Hwah…! A-aku nggak tidur kok! Beneran!", jp: "ふわっ…！ね、寝てませんよ！本当です！" },
+    { en: "*rubs her eyes* Mmh… welcome back…", id: "*ngucek mata* Mmh… selamat datang lagi…", jp: "むにゃ…おかえりなさい…" },
+  ],
   bedtime: [
     { en: "It's past two… please go to sleep soon, okay?", id: "Udah lewat jam dua… cepet tidur ya?", jp: "もう二時を過ぎてますよ…そろそろ寝てくださいね？" },
     { en: "Even Tail is asleep already… shouldn't you rest too?", id: "Ekor aja udah tidur… kamu nggak istirahat juga?", jp: "尻尾さんももう寝ちゃいました…あなたも休みませんか？" },

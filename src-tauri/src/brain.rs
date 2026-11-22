@@ -247,6 +247,10 @@ struct Inner {
     /// idle chatter alone does not keep the Claude process alive.
     last_user_activity: Option<Instant>,
     spawned_at: Option<Instant>,
+    /// The day (local midnight, ms) the user was told the daily budget is used up.
+    budget_noticed: u64,
+    /// This turn's answer may be saved for the same question later (answer cache key).
+    answer_key: Option<String>,
 }
 
 /// Timing of the turn in progress (usage meter).
@@ -370,7 +374,74 @@ impl Brain {
         if let Some(cmd) = plain.then(|| crate::system::parse_command(&text)).flatten() {
             return self.local_reply(app, text, cmd);
         }
+        // The same general question as before: her saved answer, no Claude. Asking it again
+        // right after (not happy with it?) goes to Claude.
+        let key = if plain { self.answer_key_for(app, &text) } else { None };
+        if let (Some(key), Ok(data)) = (&key, app.path().app_data_dir()) {
+            let repeat = self.last_user_text().is_some_and(|t| self.answer_key_for(app, &t).as_ref() == Some(key));
+            let saved = (!repeat).then(|| {
+                crate::memory::saved_answer(&data, key, crate::usage::now_ms(), crate::memory::ANSWER_MAX_AGE_MS)
+            });
+            if let Some(answer) = saved.flatten() {
+                return self.replay_answer(app, text, answer);
+            }
+        }
         self.send_turn(app, text, false, "chat", None)
+    }
+
+    /// The answer-cache key of a question, when the cache is on and the question qualifies.
+    fn answer_key_for(&self, app: &AppHandle, text: &str) -> Option<String> {
+        let cfg = app.state::<ConfigState>().snapshot().brain;
+        if !cfg.answer_cache {
+            return None;
+        }
+        let lang = match cfg.language {
+            Language::En => "en",
+            Language::Id => "id",
+            Language::Auto => crate::memory::detect_lang(text),
+        };
+        crate::memory::answer_key(text, lang)
+    }
+
+    /// Answer from the cache: shows up like any answer (and in her memory), costs nothing.
+    fn replay_answer(&self, app: &AppHandle, text: String, answer: crate::memory::SavedAnswer) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.busy {
+            return Err("Huohuo is still answering…".into());
+        }
+        let mut user = Entry::new(next_id(&mut inner), Role::User);
+        user.text = text.trim().to_string();
+        user.done = true;
+        push_entry(&mut inner, user.clone());
+        let mut entry = Entry::new(next_id(&mut inner), Role::Assistant);
+        entry.mood = answer.mood.clone();
+        entry.says = answer.says.iter().map(|(en, jp)| Say { en: en.clone(), jp: jp.clone() }).collect();
+        entry.detail = answer.detail.clone();
+        entry.done = true;
+        push_entry(&mut inner, entry.clone());
+        inner.last_user_activity = Some(Instant::now());
+        drop(inner);
+        let _ = app.emit("brain:entry", &user);
+        if let Some(mood) = &answer.mood {
+            let _ = app.emit("brain:mood", json!({ "mood": mood }));
+        }
+        for say in &entry.says {
+            let _ = app.emit("brain:say", say);
+        }
+        let _ = app.emit("brain:entry", &entry);
+        eprintln!("[brain] answered from the cache");
+        if let Ok(data) = app.path().app_data_dir() {
+            let session = app.state::<ConfigState>().snapshot().brain.session_id.unwrap_or_default();
+            let said = entry.says.iter().map(|s| s.en.trim()).collect::<Vec<_>>().join(" ");
+            let answer_text = if entry.detail.trim().is_empty() { said } else { format!("{said}\n{}", entry.detail.trim()) };
+            let now = crate::usage::now_ms();
+            let messages = vec![
+                crate::memory::Message { session: session.clone(), ts_ms: now, role: "user".into(), job: "cache".into(), text: user.text },
+                crate::memory::Message { session, ts_ms: now, role: "huohuo".into(), job: "cache".into(), text: answer_text },
+            ];
+            std::thread::spawn(move || crate::memory::archive(&data, &messages));
+        }
+        Ok(())
     }
 
     /// What the user wrote last in this session (hidden prompts are not entries).
@@ -459,9 +530,25 @@ impl Brain {
         job: &'static str,
         image: Option<String>,
     ) -> Result<(), String> {
+        // Daily budget (soft cap): past it, her own remarks use ready-made lines (the caller
+        // falls back on this error) and answers use the fast model.
+        let cfg = app.state::<ConfigState>().snapshot().brain;
+        let over_budget = cfg.daily_budget_usd > 0.0
+            && app.state::<crate::usage::Usage>().spent_today(app) >= cfg.daily_budget_usd;
+        if over_budget && hidden {
+            return Err("Today's Claude budget is used up.".into());
+        }
         let mut inner = self.inner.lock().unwrap();
         if inner.busy {
             return Err("Huohuo is still answering…".into());
+        }
+        if over_budget && inner.budget_noticed != crate::usage::local_midnight_ms() {
+            inner.budget_noticed = crate::usage::local_midnight_ms();
+            let text = format!(
+                "Today's Claude budget (${:.2}) is used up: I'll answer with the fast model until tomorrow. (Settings → Claude)",
+                cfg.daily_budget_usd
+            );
+            let _ = app.emit("brain:notice", json!({ "text": text }));
         }
         // A hidden prompt brings its own image (if any) and leaves the user's pending one alone.
         let attachment = if hidden {
@@ -502,16 +589,20 @@ impl Brain {
         inner.text_blocks.clear();
         inner.tool_slots.clear();
         // Auto mode: switch the model inside the session when this message needs the other one
-        // (no restart). Idle remarks always use the fast model.
+        // (no restart). Idle remarks always use the fast model, and so does everything once the
+        // daily budget is used up (also in Deep mode; it switches back the next day).
         let mut route_lines = Vec::new();
-        let cfg = app.state::<ConfigState>().snapshot().brain;
-        if cfg.mode == BrainMode::Auto {
-            let want = if hidden {
-                BrainMode::Fast
-            } else {
-                crate::route::route(&text, attachment.is_some())
-            };
-            if inner.routed != Some(want) {
+        let want = if over_budget || (cfg.mode == BrainMode::Auto && hidden) {
+            BrainMode::Fast
+        } else if cfg.mode == BrainMode::Auto {
+            crate::route::route(&text, attachment.is_some())
+        } else {
+            cfg.mode
+        };
+        {
+            // A process started in Fast / Deep mode runs that model until switched.
+            let current = inner.routed.unwrap_or(cfg.mode);
+            if current != want {
                 let (model, effort) = match want {
                     BrainMode::Deep => (&cfg.deep_model, &cfg.deep_effort),
                     _ => (&cfg.fast_model, &cfg.fast_effort),
@@ -533,13 +624,15 @@ impl Brain {
         }
         inner.busy = true;
         inner.quiet = hidden;
+        // Only a plain question (no picture) may be saved for later.
+        inner.answer_key = if hidden || attachment.is_some() { None } else { self.answer_key_for(app, &text) };
         inner.archive_user = (!hidden).then(|| text.clone());
         if !hidden {
             inner.last_user_activity = Some(Instant::now());
         }
         inner.archive_job = job;
-        let model = match (cfg.mode, inner.routed) {
-            (BrainMode::Deep, _) | (BrainMode::Auto, Some(BrainMode::Deep)) => cfg.deep_model.clone(),
+        let model = match inner.routed.unwrap_or(cfg.mode) {
+            BrainMode::Deep => cfg.deep_model.clone(),
             _ => cfg.fast_model.clone(),
         };
         inner.meter = Meter { job, model, started: Some(Instant::now()), started_ms: crate::usage::now_ms(), ..Default::default() };
@@ -982,11 +1075,22 @@ impl Brain {
         let session = app.state::<ConfigState>().snapshot().brain.session_id.unwrap_or_default();
         let job = inner.archive_job;
         let user = inner.archive_user.take();
+        let answer_key = inner.answer_key.take();
         let Some(entry) = entry_id.and_then(|id| inner.entries.iter().rev().find(|e| e.id == id)) else { return };
         let said = entry.says.iter().map(|s| s.en.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         let detail = entry.detail.trim();
         let answer = if detail.is_empty() { said } else { format!("{said}\n{detail}") };
         let now = crate::usage::now_ms();
+        // A general answer that needed no tools (no web, screen or laptop) can be reused.
+        if let Some(key) = answer_key.filter(|_| entry.tools.is_empty() && entry.denied.is_empty() && !entry.says.is_empty()) {
+            let saved = crate::memory::SavedAnswer {
+                mood: entry.mood.clone(),
+                says: entry.says.iter().map(|s| (s.en.clone(), s.jp.clone())).collect(),
+                detail: entry.detail.clone(),
+            };
+            let data = data.clone();
+            std::thread::spawn(move || crate::memory::save_answer(&data, &key, &saved, now));
+        }
         let mut messages = Vec::new();
         if let Some(text) = user {
             messages.push(crate::memory::Message { session: session.clone(), ts_ms: now, role: "user".into(), job: job.into(), text });
@@ -1058,6 +1162,11 @@ impl Brain {
         if inner.meter.first_line_ms.is_none() && pieces.iter().any(|p| matches!(p, Piece::Say { .. })) {
             inner.meter.first_line_ms = inner.meter.since_start();
         }
+        // A mini-game is not part of a saved answer: replaying the words alone would promise
+        // a timer that never starts.
+        if pieces.iter().any(|p| matches!(p, Piece::Game { .. })) {
+            inner.answer_key = None;
+        }
         let Some(entry) = current_entry(inner) else { return };
         for piece in pieces {
             match piece {
@@ -1074,6 +1183,13 @@ impl Brain {
                     entry.says.push(say);
                 }
                 Piece::Detail { line } => entry.detail.push_str(&line),
+                // Queued in the widget with the spoken lines, so they land in order.
+                Piece::Pause { secs } => {
+                    let _ = app.emit("brain:pause", json!({ "ms": (secs * 1000.0).round() as u64 }));
+                }
+                Piece::Game { name, arg } => {
+                    let _ = app.emit("brain:game", json!({ "name": name, "arg": arg }));
+                }
             }
         }
         let _ = app.emit("brain:entry", &*entry);

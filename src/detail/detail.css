@@ -694,13 +694,22 @@ kbd {
 
 .seg {
   display: inline-flex;
+  flex-wrap: wrap; /* long option lists wrap inside the card instead of running out of it */
+  max-width: 100%;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: 14px;
   background: var(--soft);
   border: 1px solid var(--line);
 }
 
+/* Beside a label the control may shrink to the row's width (then its options wrap). */
+.row:not(.wide) > .seg {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .seg button {
+  white-space: nowrap;
   padding: 2px 10px;
   border: 0;
   border-radius: 999px;
@@ -1105,6 +1114,25 @@ body.settings-view #composer {
   display: flex;
   gap: 6px;
   flex: none;
+  flex-wrap: wrap;
+}
+
+/* Settings → Memory: one editable line per note entry. */
+.mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mem-entry {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.mem-entry .text-input {
+  flex: 1;
+  min-width: 0;
 }
 
 /* shortcut recorder */

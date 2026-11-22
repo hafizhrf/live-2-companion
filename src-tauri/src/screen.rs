@@ -11,6 +11,11 @@ use xcap::{Monitor, Window};
 
 /// Claude's recommended maximum image edge; larger images are downscaled server-side anyway.
 const MAX_EDGE: u32 = 1568;
+/// The focused window alone is enough for most questions, and smaller (an image costs about
+/// width × height / 750 tokens, and it stays in the session).
+const WINDOW_EDGE: u32 = 1280;
+/// A window crop smaller than this (either side, px) is not worth it: the whole monitor instead.
+const MIN_CROP: u32 = 200;
 const JPEG_QUALITY: u8 = 78;
 const THUMB_EDGE: u32 = 320;
 
@@ -107,6 +112,37 @@ pub fn capture_active_monitor() -> Result<Shot, String> {
     })?;
     let full = fit(image, MAX_EDGE);
     let thumb = fit(full.clone(), THUMB_EDGE);
+    Ok(Shot {
+        width: full.width(),
+        height: full.height(),
+        jpeg_b64: encode_jpeg(&full)?,
+        thumb_b64: encode_jpeg(&thumb)?,
+        monitor: format!("monitor \"{name}\""),
+    })
+}
+
+/// Just the user's focused window (≤ 1280 px), cut from its monitor's image, so windows above it
+/// and GPU-drawn content look as on screen. Falls back to the whole monitor when the window is
+/// not found or barely visible. `Shot.monitor` then says which it is.
+pub fn capture_active_window() -> Result<Shot, String> {
+    let Some(window) = pick_active_window() else { return capture_active_monitor() };
+    let Ok(monitor) = window.current_monitor() else { return capture_active_monitor() };
+    let image = monitor.capture_image().map_err(|e| format!("screen capture failed ({e})"))?;
+    let (mx, my) = (monitor.x().unwrap_or_default(), monitor.y().unwrap_or_default());
+    // The window's rectangle on this monitor's image (maximized windows reach a little past it).
+    let (wx, wy) = (window.x().unwrap_or_default() - mx, window.y().unwrap_or_default() - my);
+    let (ww, wh) = (window.width().unwrap_or_default() as i32, window.height().unwrap_or_default() as i32);
+    let (iw, ih) = (image.width() as i32, image.height() as i32);
+    let (left, top) = (wx.clamp(0, iw), wy.clamp(0, ih));
+    let (right, bottom) = ((wx + ww).clamp(0, iw), (wy + wh).clamp(0, ih));
+    let (cw, ch) = ((right - left).max(0) as u32, (bottom - top).max(0) as u32);
+    if cw < MIN_CROP || ch < MIN_CROP {
+        return capture_active_monitor();
+    }
+    let crop = image::imageops::crop_imm(&image, left as u32, top as u32, cw, ch).to_image();
+    let full = fit(crop, WINDOW_EDGE);
+    let thumb = fit(full.clone(), THUMB_EDGE);
+    let name = format!("{} — window \"{}\"", window.app_name().unwrap_or_default(), window.title().unwrap_or_default());
     Ok(Shot {
         width: full.width(),
         height: full.height(),

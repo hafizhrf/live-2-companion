@@ -26,7 +26,15 @@ pub enum Piece {
     Say { en: String, jp: Option<String> },
     /// One line of markdown detail (including its trailing newline).
     Detail { line: String },
+    /// `@pause 0.8`: a beat of silence before the next line (seconds, 0.1–5).
+    Pause { secs: f32 },
+    /// `@game hideseek` / `@game countdown 10`: a mini-game the widget runs on its own (exact
+    /// timing, no tokens) once the lines before it are spoken.
+    Game { name: String, arg: Option<String> },
 }
+
+/// Longest `@pause` honoured (seconds).
+const MAX_PAUSE: f32 = 5.0;
 
 #[derive(Default)]
 pub struct Parser {
@@ -124,6 +132,19 @@ impl Parser {
             out.push(Piece::Mood { mood: mood.to_ascii_lowercase() });
         } else if let Some(motion) = strip_tag(line, "@motion") {
             out.push(Piece::Motion { motion: motion.to_string() });
+        } else if let Some(secs) = strip_tag(line, "@pause") {
+            self.flush_en(out);
+            let secs = secs.trim_end_matches('s').trim().parse::<f32>().unwrap_or(1.0);
+            if secs.is_finite() && secs > 0.0 {
+                out.push(Piece::Pause { secs: secs.clamp(0.1, MAX_PAUSE) });
+            }
+        } else if let Some(game) = strip_tag(line, "@game") {
+            self.flush_en(out);
+            let mut parts = game.split_whitespace();
+            if let Some(name) = parts.next() {
+                let arg = parts.next().map(str::to_string);
+                out.push(Piece::Game { name: name.to_ascii_lowercase(), arg });
+            }
         } else if let Some(en) = strip_prefix_ci(line, "EN:") {
             self.flush_en(out);
             self.pending_en = Some(en.to_string());
@@ -281,6 +302,22 @@ JP: あ、あなたか。
                 say("A ghost!", Some("お化け！")),
                 Piece::Mood { mood: "happy".into() },
                 say("Oh, it's you.", Some("あ、あなたか。")),
+            ]
+        );
+    }
+
+    #[test]
+    fn pauses_and_games() {
+        let out = run(&["EN: Hmm…\nJP: うーん…\n@pause 0.8\nEN: Ready?\n@pause 99\n@pause nope\n@game Countdown 10\n@game\n"]);
+        assert_eq!(
+            out,
+            vec![
+                say("Hmm…", Some("うーん…")),
+                Piece::Pause { secs: 0.8 },
+                say("Ready?", None),
+                Piece::Pause { secs: 5.0 },
+                Piece::Pause { secs: 1.0 },
+                Piece::Game { name: "countdown".into(), arg: Some("10".into()) },
             ]
         );
     }

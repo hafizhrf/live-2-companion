@@ -74,6 +74,7 @@ export class Stage {
   /** Pillow wanted by the user (menu / settings) and by sleepiness; hidden while the flag is out. */
   private userPillow = false;
   private sleepyPillow = false;
+  private asleepPillow = false;
   private flagOutUntil = 0;
   private flagTimer: number | undefined;
   /** Eye center in window CSS px — the origin for head/eye tracking. */
@@ -196,7 +197,7 @@ export class Stage {
   }
 
   private get pillowShown(): boolean {
-    return (this.userPillow || this.sleepyPillow) && !this.flagOut;
+    return (this.userPillow || this.sleepyPillow || this.asleepPillow) && !this.flagOut;
   }
 
   private updatePillow(): void {
@@ -288,6 +289,13 @@ export class Stage {
       this.sleepyPillow = sleepy;
       this.updatePillow();
     }
+  }
+
+  /** Asleep (late at night, the user away): eyes closed, head drooping, hugging her pillow. */
+  setAsleep(on: boolean): void {
+    this.rig.setAsleep(on);
+    this.asleepPillow = on;
+    this.updatePillow();
   }
 
   /** Nod off for a moment (the dozing motion). */

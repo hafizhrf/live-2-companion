@@ -211,10 +211,12 @@ gives the agent a search tool that returns real messages without any LLM call):
 - [x] MCP tools in the companion server: `memory_search` (FTS5 BM25, each hit with the message before/after, no LLM) and `memory_save` (add / replace / remove in `user.md` ≤1400 chars and `notes.md` ≤2200 chars; refuses to grow past the limit so she consolidates). Persona tells her when to use them
 - [x] Short sessions: a fresh Claude session after the app starts, after `rotateIdleMins` (30) away, or once a turn's prompt passes `rotatePromptTokens` (40k); Settings → Claude. The new session's system prompt carries her notes + the last 8 exchanges (no LLM summary). Greeting after a restart: 13.6k tokens instead of 270k (verified on macOS)
 - [ ] Optional vectors (`sqlite-vec` + an Ollama embedding model) and recency weighting in search
-- [ ] Single-pass fact extraction per finished session with the local LLM (5g) on top of her own `memory_save`; Settings → Memory to view / edit / delete / export (for now: Settings → Claude → Her memory → Open folder)
-- [ ] Screen questions in throwaway sessions (`--no-session-persistence`): only the text answer goes to memory; smaller default image (crop to the active window, ~1280 px) unless detail is needed
-- [ ] Response cache for repeated non-personal questions (not for screen / laptop / time-sensitive ones)
-- [ ] Daily Claude budget (soft cap): over it, route elsewhere and say so in the bubble
+- [ ] Single-pass fact extraction per finished session with the local LLM (5g) on top of her own `memory_save`
+- [x] Settings → Memory: both note files as editable lists (edit / delete / add, within their limits, used from the next session), archive size, saved answers, Export… (one JSON file: notes + every message), Open folder, Clear saved answers
+- [x] Smaller screen images: `capture_screen` takes only the focused window by default (cut from the monitor image, ≤ 1280 px; `scope: "monitor"` for the whole screen, ≤ 1568 px). The Look hotkey still attaches the whole monitor. **Decided against** throwaway sessions for screen questions: an image already in the session is re-read from the cache at ~10 % of its price, and sessions already rotate at 40k tokens, while a fresh session re-writes 6–13k prompt tokens
+- [x] Answer cache (Settings → Claude → Reuse answers, on by default): the exact same general question (3–30 words, normalized, per subtitle language) gets the saved answer for 7 days, no Claude. Never for questions with personal / screen / laptop / time words (EN + ID list in memory.rs) or answers that used tools; asking the same thing twice in a row goes to Claude. Saved in the memory DB (`answers` table)
+- [x] Daily Claude budget (Settings → Claude, off by default; $0.50–10 at list price, local day): past it answers use the fast model (also in Deep mode, switched back the next day), AI greetings / chatter fall back to ready-made lines, and a notice says so once a day. "Route elsewhere" waits for 5g
+- [x] Notices (`brain:notice`: "my ears are ready", budget, failed screenshot) also show in her bubble as a subtitle; before, only the ask palette showed them
 
 **5g — Brain switching: Claude / Codex / agy / local LLM**
 - [ ] Backend trait in Rust (`start`, `send(text, image?)`, streamed text + tool status, `done(usage)`, `stop`) feeding the existing `protocol::Parser` + `Brain::apply`; today's Claude code becomes the first adapter
@@ -256,6 +258,21 @@ as they are (the cache is keyed on the JP text, so recorded lines stay valid).
   - [x] Session brief (last 8 exchanges) and hidden-prompt detection (`is_hidden_prompt` looks for an English marker in the app's own prompts) keep working with Indonesian messages
   - [x] Tests: Indonesian affixes in search, an Indonesian query finding an English message via the bilingual keywords, migration of a copy of the real DB without losing rows
 - [ ] Verify on the Legion: ask in Indonesian by typing and by push-to-talk (`listen.language` = `id` or auto), check subtitles, `@detail`, voice, and that `memory_search` finds an Indonesian conversation from an earlier session
+
+**5j — Livelier talk & mini-games**
+
+Claude writes a whole answer in seconds and can't react second by second, so anything with exact
+timing runs in the widget and Claude only starts it.
+- [x] Longer talk when it fits: persona allows up to ~12 EN/JP pairs for stories, games, role-play or when asked (everyday answers stay 1–3)
+- [x] `@pause <seconds>` (0.1–5) in the protocol: a beat of silence in the voice queue, measured from the end of the previous line's audio; persona tells her to use it like a person (after "Hmm…", before a punchline), not after every line
+- [x] `@game <name> [arg]` in the protocol: starts a local mini-game once the lines before it are spoken ([games.ts](src/games.ts)); a new user message or a reset ends it
+- [x] Hide-and-seek (`@game hideseek`): she hides behind her flag ("I'll count to ten… go hide!") and the count 10→1 ticks once per second over her head, then her eyes search the monitor (glances closing in on the cursor), finds it ("Found you!"), catches a moving cursor, says "too easy" when it is on her, and near a screen edge may give up and ask for a wiggle
+- [x] Timer (`@game countdown <seconds>`, 1–600): drift-free ticks in her status text (m:ss), "Ten seconds left!", "Time's up!"
+- [x] Game lines are ready-made (EN/ID subtitles) and recorded with her reserved voice. **Numbers are not spoken**: GPT-SoVITS garbles one-word inputs (tried いーち/にーい and ひとつ/ふたつ, both sounded wrong on the Legion); it is only reliable on whole sentences, so the count is shown, not said
+- [x] Asleep at night: after midnight (until 06:00) she gets sleepier, and after 5 min without any attention to her (click, pat, being moved, a message, push-to-talk; using the PC does not count) she falls asleep: eyes fully closed, head drooping and tilted (rig), pillow, cursor no longer followed, no chatter or "welcome back", "z" / "Z" floating up one at a time from her head in the status text's style ([sleep.ts](src/sleep.ts)). A click or pat wakes her startled ("I-I wasn't sleeping!"; the click does not open the palette); a message, push-to-talk or moving her wakes her quietly
+- [x] Long lines no longer keep the bubble up for ages: when a voiced line's audio ends, the bubble closes after a short linger (1.2–3.5 s by length) instead of the length estimated at its start (that estimate ran long when audio came in slowly). "Details ›" holds 8 s (was 12)
+- [x] Lines no longer run into each other: a 450 ms breath between two voiced lines (`@pause` replaces it), and the games wait until a line has been heard before the next step (e.g. "Here I come!" in full, a beat, then the search; the last "warmer…" and a beat before "Found you!")
+- [ ] Verify on the Legion: "ayo main petak umpet", "count to 5", "kasih aku timer 1 menit"; check the count is on time, her eyes sweep the right monitor (multi-monitor, scaling); sleeping after midnight (z's position over her head, waking up)
 
 **5e — Later / optional**
 - [ ] Wake word ("Hey Huohuo"): always-on keyword spotter (privacy + CPU cost; off by default)

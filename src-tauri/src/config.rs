@@ -113,6 +113,12 @@ pub struct BrainCfg {
     pub rotate_prompt_tokens: u64,
     /// The language she answers in (subtitles and detail). Her voice stays Japanese.
     pub language: Language,
+    /// Soft daily cap (USD at list price, local day); 0 = off. Past it she uses the fast model
+    /// and ready-made remarks for the rest of the day.
+    pub daily_budget_usd: f64,
+    /// Repeat a saved answer for the exact same general question (no tools, nothing personal
+    /// or time-sensitive) instead of asking Claude again.
+    pub answer_cache: bool,
 }
 
 /// Conversation language: what the user reads. `Auto` follows the user's latest message.
@@ -142,6 +148,8 @@ impl Default for BrainCfg {
             rotate_idle_mins: 30,
             rotate_prompt_tokens: 40_000,
             language: Language::En,
+            daily_budget_usd: 0.0,
+            answer_cache: true,
         }
     }
 }

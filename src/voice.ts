@@ -30,6 +30,8 @@ const SILENT_MAX_MS = 9000;
 const SILENT_GAP_MS = 900;
 /** Bytes of the streamed WAV header; anything beyond it is audio. */
 const HEADER_BYTES = 44;
+/** A breath between two voiced lines, so sentences don't run into each other. */
+const LINE_GAP_MS = 450;
 /** Longest wait, after the stream ended, for chunks still on their way to the page. */
 const DELIVERY_TIMEOUT_MS = 5000;
 
@@ -123,8 +125,15 @@ class SilentMouth {
   }
 }
 
-/** A spoken line, or a mood change that takes effect right before the next line. */
-type Item = { kind: "line"; line: Say; download: Download | null } | { kind: "mood"; mood: string };
+/**
+ * A spoken line, a mood change that takes effect right before the next line, a beat of
+ * silence, or an action (a mini-game) that starts once everything before it was said.
+ */
+type Item =
+  | { kind: "line"; line: Say; download: Download | null }
+  | { kind: "mood"; mood: string }
+  | { kind: "pause"; ms: number }
+  | { kind: "action"; run: () => void };
 
 export class Voice {
   private queue: Item[] = [];
@@ -186,6 +195,18 @@ export class Voice {
     if (!this.running) void this.pump();
   }
 
+  /** Queue a beat of silence between lines (the next line waits). */
+  pause(ms: number): void {
+    this.queue.push({ kind: "pause", ms });
+    if (!this.running) void this.pump();
+  }
+
+  /** Queue an action: it runs when the lines before it have been spoken (and played). */
+  afterLines(run: () => void): void {
+    this.queue.push({ kind: "action", run });
+    if (!this.running) void this.pump();
+  }
+
   /** Run `fn` once every queued line has been handed to the bubble (now, if idle). */
   whenDone(fn: () => void): void {
     if (!this.running && this.queue.length === 0) fn();
@@ -211,8 +232,23 @@ export class Voice {
         this.onMood(item.mood);
         continue;
       }
-      await this.playLine(item.line, item.download, generation);
+      if (item.kind === "pause") {
+        await sleep(item.ms);
+        if (generation !== this.generation) return;
+        continue;
+      }
+      if (item.kind === "action") {
+        item.run();
+        continue;
+      }
+      const voiced = await this.playLine(item.line, item.download, generation);
       if (generation !== this.generation) return; // cleared meanwhile
+      // A breath before the next voiced line (an explicit `@pause` replaces it).
+      const next = this.queue.find((i) => i.kind !== "mood");
+      if (voiced && next?.kind === "line") {
+        await sleep(LINE_GAP_MS);
+        if (generation !== this.generation) return;
+      }
     }
     this.running = false;
     const callbacks = this.idleCallbacks;
@@ -220,7 +256,8 @@ export class Voice {
     callbacks.forEach((fn) => fn());
   }
 
-  private async playLine(line: Say, dl: Download | null, generation: number): Promise<void> {
+  /** Play (or show) one line; true when it was heard (audio played to the end). */
+  private async playLine(line: Say, dl: Download | null, generation: number): Promise<boolean> {
     if (dl && !dl.hasAudio && !dl.finished) {
       // Waiting for the first audio: show "Thinking" so she does not look stuck.
       this.bubble.voiceLoading(true);
@@ -231,14 +268,14 @@ export class Voice {
       }
       this.bubble.voiceLoading(false);
     }
-    if (generation !== this.generation) return;
+    if (generation !== this.generation) return false;
     if (!this.active) {
-      await this.saySilently(line, generation);
-      return;
+      await this.saySilently(line, generation); // paces itself, gap included
+      return false;
     }
     if (!dl || !dl.hasAudio) {
       this.bubble.say(line); // the voice is on but this line has no audio: subtitle only
-      return;
+      return false;
     }
 
     const jpChars = Math.max((line.jp ?? "").length, 1);
@@ -260,16 +297,24 @@ export class Voice {
       await dl.changed();
       if (generation !== this.generation) {
         pcm.stop();
-        return;
+        return false;
       }
       feed();
     }
     feed();
     pcm.end();
     await pcm.done;
+    // She finished saying it: the bubble closes soon (if nothing follows).
+    if (generation === this.generation) this.bubble.heard(line.en);
     // Learn her pace from this line for the next subtitle (smoothed).
     const ms = performance.now() - started;
     if (generation === this.generation && ms > 500) this.msPerChar += (ms / jpChars - this.msPerChar) * 0.3;
+    return generation === this.generation;
+  }
+
+  /** Resolves once everything queued so far has been said (and heard). */
+  spoken(): Promise<void> {
+    return new Promise((resolve) => this.afterLines(resolve));
   }
 
   /**

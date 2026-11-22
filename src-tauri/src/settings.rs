@@ -136,6 +136,59 @@ pub fn settings_open(app: AppHandle, what: String) -> Result<(), String> {
     std::process::Command::new(opener).arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------- Settings → Memory
+
+fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+/// Her notes and the size of her archive.
+#[tauri::command]
+pub fn memory_overview(app: AppHandle) -> Result<Value, String> {
+    Ok(crate::memory::overview(&data_dir(&app)?))
+}
+
+/// Replace one note file (`user` or `notes`) with the edited list. Used from the next session.
+#[tauri::command]
+pub fn memory_set_entries(app: AppHandle, file: String, entries: Vec<String>) -> Result<Value, String> {
+    let which = crate::memory::parse_notes(&file).ok_or("file must be user or notes")?;
+    let dir = data_dir(&app)?;
+    crate::memory::set_entries(&dir, which, &entries)?;
+    Ok(crate::memory::overview(&dir))
+}
+
+/// Forget the saved answers (the answer cache).
+#[tauri::command]
+pub fn memory_clear_answers(app: AppHandle) -> Result<Value, String> {
+    let dir = data_dir(&app)?;
+    crate::memory::clear_answers(&dir)?;
+    Ok(crate::memory::overview(&dir))
+}
+
+/// Save everything she remembers as a JSON file the user picks. Returns the path, or None when
+/// the dialog was cancelled.
+#[tauri::command]
+pub async fn memory_export(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let dir = data_dir(&app)?;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Export Huohuo's memory")
+        .set_file_name("huohuo-memory.json")
+        .add_filter("JSON", &["json"])
+        .blocking_save_file();
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let count = tauri::async_runtime::spawn_blocking({
+        let path = path.clone();
+        move || crate::memory::export(&dir, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    eprintln!("[memory] exported {count} messages to {}", path.display());
+    Ok(Some(path.display().to_string()))
+}
+
 /// Let her say a sample line (the widget plays it like any answer).
 #[tauri::command]
 pub fn voice_test(app: AppHandle) {
@@ -178,6 +231,9 @@ fn validate(c: &mut Config) -> Result<(), String> {
     c.tts.streaming_mode = c.tts.streaming_mode.min(3);
     c.render.max_fps = c.render.max_fps.clamp(10, 144);
     c.brain.add_dirs.retain(|d| !d.trim().is_empty());
+    if !c.brain.daily_budget_usd.is_finite() || c.brain.daily_budget_usd < 0.0 {
+        c.brain.daily_budget_usd = 0.0;
+    }
     c.gaming.game_exes.retain(|d| !d.trim().is_empty());
     c.gaming.ignore_exes.retain(|d| !d.trim().is_empty());
     for blank in [&mut c.tts.engine_dir, &mut c.tts.ref_audio, &mut c.tts.python, &mut c.brain.claude_path] {

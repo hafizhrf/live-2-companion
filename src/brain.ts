@@ -79,6 +79,8 @@ export const brain = {
     say: on<Say>("brain:say"),
     mood: on<{ mood: string }>("brain:mood"),
     motion: on<{ motion: string }>("brain:motion"),
+    pause: on<{ ms: number }>("brain:pause"),
+    game: on<{ name: string; arg: string | null }>("brain:game"),
     status: on<BrainStatus>("brain:status"),
     attachment: on<{ thumb: string | null; kind?: AttachmentKind }>("brain:attachment"),
     reset: on<null>("brain:reset"),
