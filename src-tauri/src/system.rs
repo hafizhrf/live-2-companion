@@ -11,6 +11,7 @@
 //! ([`parse_command`]): simple commands like "volume 30", "next", "pause" run here at once,
 //! without Claude.
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +30,21 @@ pub struct NowPlaying {
     pub artist: String,
     pub playing: bool,
     pub app: String,
+}
+
+/// What is playing, with what the ask palette's player strip needs (cover, progress).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerCard {
+    pub title: String,
+    pub artist: String,
+    pub app: String,
+    pub playing: bool,
+    /// Position and length of the track, when the player reports them.
+    pub position_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    /// Cover: a `data:` URL (Windows) or an https URL (Spotify on macOS).
+    pub art: Option<String>,
 }
 
 // ---------------------------------------------------------------- volume
@@ -65,6 +81,50 @@ pub fn media(action: Media) -> Result<(), String> {
 
 pub fn now_playing() -> Result<Option<NowPlaying>, String> {
     imp::now_playing()
+}
+
+/// The player strip in the ask palette (polled only while it is open).
+pub fn player_card() -> Result<Option<PlayerCard>, String> {
+    imp::player_card()
+}
+
+/// macOS: the player script's output, one field per line: title, artist, state, position (ms),
+/// length (ms), cover URL. Empty when the player is stopped.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_card(app: &str, text: &str) -> Option<PlayerCard> {
+    let mut lines = text.lines().map(str::trim);
+    let title = lines.next().filter(|t| !t.is_empty())?;
+    let artist = lines.next().unwrap_or_default();
+    let playing = lines.next() == Some("playing");
+    let mut ms = || lines.next().and_then(|n| n.parse::<u64>().ok());
+    let (position_ms, duration_ms) = (ms(), ms().filter(|d| *d > 0));
+    let art = lines.next().filter(|u| u.starts_with("https://")).map(String::from);
+    Some(PlayerCard {
+        title: title.into(),
+        artist: artist.into(),
+        app: app.into(),
+        playing,
+        position_ms: position_ms.map(|p| duration_ms.map_or(p, |d| p.min(d))),
+        duration_ms,
+        art,
+    })
+}
+
+/// Windows: the media session's timeline (all in 100 ns ticks) as (position, length) in ms. The
+/// position is as of `updated`; while playing it has moved on by `now - updated`. A session
+/// without a timeline (start == end) has none.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn timeline_ms(start: i64, end: i64, position: i64, updated: i64, now: i64, playing: bool) -> (Option<u64>, Option<u64>) {
+    let length = end - start;
+    if length <= 0 {
+        return (None, None);
+    }
+    let mut at = position - start;
+    if playing && updated > 0 && now > updated {
+        at += now - updated;
+    }
+    let ms = |ticks: i64| (ticks.clamp(0, length) / 10_000) as u64;
+    (Some(ms(at)), Some(ms(length)))
 }
 
 // ---------------------------------------------------------------- fast path
@@ -370,6 +430,36 @@ mod imp {
             app: app.into(),
         }))
     }
+
+    /// Spotify or Music, if one is running: asked in-process, so the palette's polling starts
+    /// no `osascript` at all when neither is open.
+    fn running_player() -> Option<&'static str> {
+        use tauri_nspanel::objc2_app_kit::NSRunningApplication;
+        use tauri_nspanel::objc2_foundation::NSString;
+        [("Spotify", "com.spotify.client"), ("Music", "com.apple.Music")]
+            .into_iter()
+            .find(|(_, id)| NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id)).count() > 0)
+            .map(|(app, _)| app)
+    }
+
+    pub fn player_card() -> Result<Option<super::PlayerCard>, String> {
+        let Some(app) = running_player() else { return Ok(None) };
+        // Whole milliseconds as integers (a real would be written with the user's decimal
+        // separator); Spotify reports the length in ms already, Music in seconds.
+        let length = if app == "Spotify" { "(duration of t)" } else { "(round ((duration of t) * 1000) rounding down)" };
+        let art = if app == "Spotify" { "try\nset art to artwork url of t\nend try\n" } else { "" };
+        let out = osascript(&format!(
+            "tell application \"{app}\"\n\
+             if player state is stopped then return \"\"\n\
+             set t to current track\n\
+             set art to \"\"\n\
+             {art}\
+             return (name of t) & linefeed & (artist of t) & linefeed & (player state as text) & linefeed & \
+             ((round ((player position) * 1000) rounding down) as text) & linefeed & ({length} as text) & linefeed & art\n\
+             end tell"
+        ))?;
+        Ok(super::parse_card(app, &out))
+    }
 }
 
 // ---------------------------------------------------------------- Windows
@@ -379,6 +469,7 @@ mod imp {
     use super::{Media, NowPlaying};
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
+        GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProperties,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     };
@@ -420,6 +511,8 @@ mod imp {
     }
 
     fn session() -> Option<Session> {
+        // Worker threads (the palette's polling, the MCP server) may not have joined COM yet.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         Manager::RequestAsync().ok()?.get().ok()?.GetCurrentSession().ok()
     }
 
@@ -469,6 +562,62 @@ mod imp {
             app: app.rsplit(['\\', '!']).next().unwrap_or(&app).trim_end_matches(".exe").to_string(),
         }))
     }
+
+    /// The last cover read: (app, title, artist) → `data:` URL. Read once per track.
+    static COVER: std::sync::Mutex<Option<((String, String, String), String)>> = std::sync::Mutex::new(None);
+
+    /// The session's thumbnail as a `data:` URL (none above 4 MB).
+    fn cover(props: &MediaProperties) -> Option<String> {
+        use base64::Engine;
+        use windows::Storage::Streams::DataReader;
+        let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.get().ok()?;
+        let size = u32::try_from(stream.Size().ok()?).ok().filter(|n| *n > 0 && *n <= 4 << 20)?;
+        let reader = DataReader::CreateDataReader(&stream).ok()?;
+        reader.LoadAsync(size).ok()?.get().ok()?;
+        let mut bytes = vec![0u8; size as usize];
+        reader.ReadBytes(&mut bytes).ok()?;
+        let kind = stream.ContentType().map(|t| t.to_string()).ok().filter(|t| t.starts_with("image/"));
+        let kind = kind.unwrap_or_else(|| "image/png".into());
+        Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+
+    pub fn player_card() -> Result<Option<super::PlayerCard>, String> {
+        use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+        let Some(s) = session() else { return Ok(None) };
+        let props = s.TryGetMediaPropertiesAsync().and_then(|op| op.get()).map_err(|e| e.to_string())?;
+        let title = props.Title().map(|t| t.to_string()).unwrap_or_default();
+        if title.is_empty() {
+            return Ok(None);
+        }
+        let artist = props.Artist().map(|t| t.to_string()).unwrap_or_default();
+        let playing = s.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()).is_ok_and(|st| st == Status::Playing);
+        let id = s.SourceAppUserModelId().map(|id| id.to_string()).unwrap_or_default();
+        let app = id.rsplit(['\\', '!']).next().unwrap_or(&id).trim_end_matches(".exe").to_string();
+        let (position_ms, duration_ms) = match s.GetTimelineProperties() {
+            Ok(t) => {
+                let tick = |v: windows::core::Result<windows::Foundation::TimeSpan>| v.map(|d| d.Duration).unwrap_or(0);
+                let updated = t.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
+                let now = unsafe { GetSystemTimeAsFileTime() };
+                let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
+                super::timeline_ms(tick(t.StartTime()), tick(t.EndTime()), tick(t.Position()), updated, now, playing)
+            }
+            Err(_) => (None, None),
+        };
+        let key = (app.clone(), title.clone(), artist.clone());
+        let mut cached = COVER.lock().unwrap();
+        let art = match cached.as_ref() {
+            Some((k, url)) if *k == key => Some(url.clone()),
+            _ => {
+                // Players often set the cover a moment after the title: retried on the next poll.
+                let url = cover(&props);
+                if let Some(url) = &url {
+                    *cached = Some((key, url.clone()));
+                }
+                url
+            }
+        };
+        Ok(Some(super::PlayerCard { title, artist, app, playing, position_ms, duration_ms, art }))
+    }
 }
 
 // ---------------------------------------------------------------- elsewhere
@@ -490,6 +639,9 @@ mod imp {
         Err(NO.into())
     }
     pub fn now_playing() -> Result<Option<NowPlaying>, String> {
+        Ok(None)
+    }
+    pub fn player_card() -> Result<Option<super::PlayerCard>, String> {
         Ok(None)
     }
 }
@@ -514,5 +666,33 @@ mod tests {
         assert_eq!(parse_command("why is the volume on my laptop so low when I use headphones"), None);
         assert_eq!(parse_command("play something chill"), None);
         assert_eq!(parse_command("hi"), None);
+    }
+
+    #[test]
+    fn player_script_output() {
+        let spotify = "Blue Hour\nTOMORROW X TOGETHER\nplaying\n61234\n212000\nhttps://i.scdn.co/image/ab67";
+        let card = parse_card("Spotify", spotify).unwrap();
+        assert_eq!((card.title.as_str(), card.artist.as_str(), card.playing), ("Blue Hour", "TOMORROW X TOGETHER", true));
+        assert_eq!((card.position_ms, card.duration_ms), (Some(61_234), Some(212_000)));
+        assert_eq!(card.art.as_deref(), Some("https://i.scdn.co/image/ab67"));
+        // Music: no cover URL; a position past the end is capped.
+        let card = parse_card("Music", "Song\nArtist\npaused\n999999\n180000").unwrap();
+        assert_eq!((card.playing, card.position_ms, card.duration_ms, card.art), (false, Some(180_000), Some(180_000), None));
+        // Stopped, or a stream without a length.
+        assert_eq!(parse_card("Music", ""), None);
+        let card = parse_card("Music", "Radio\n\nplaying\n5000\n0").unwrap();
+        assert_eq!((card.position_ms, card.duration_ms), (Some(5000), None));
+    }
+
+    #[test]
+    fn media_session_timeline() {
+        const S: i64 = 10_000_000; // ticks per second
+        // Paused at 30 s of 200 s: no extrapolation.
+        assert_eq!(timeline_ms(0, 200 * S, 30 * S, 100 * S, 105 * S, false), (Some(30_000), Some(200_000)));
+        // Playing, last updated 5 s ago: 35 s.
+        assert_eq!(timeline_ms(0, 200 * S, 30 * S, 100 * S, 105 * S, true), (Some(35_000), Some(200_000)));
+        // Never past the end, and nothing without a timeline.
+        assert_eq!(timeline_ms(0, 200 * S, 199 * S, 100 * S, 150 * S, true), (Some(200_000), Some(200_000)));
+        assert_eq!(timeline_ms(0, 0, 0, 0, 0, true), (None, None));
     }
 }

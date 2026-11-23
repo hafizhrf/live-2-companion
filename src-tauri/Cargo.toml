@@ -39,6 +39,7 @@ tauri-nspanel = "2.1"
 windows = { version = "0.61", features = [
   "Foundation",
   "Media_Control",
+  "Storage_Streams",
   "Win32_Foundation",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",

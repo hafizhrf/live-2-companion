@@ -452,6 +452,12 @@ pub fn open_palette(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     {
         builder = builder.additional_browser_args(&browser_args(app));
     }
+    // Windows: hidden until the page has drawn itself (`palette_ready`), so its entrance animation
+    // plays on a visible window instead of before WebView2's first paint.
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.visible(false);
+    }
     // macOS: hidden and unfocused until it has become an NSPanel. A window that was already key
     // is observed by AppKit (Touch Bar responder tracking, KVO); swapping its class afterwards
     // breaks that observation, and the exception AppKit then throws inside the display cycle
@@ -465,8 +471,32 @@ pub fn open_palette(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     #[cfg(target_os = "macos")]
     make_palette_panel(app);
     #[cfg(not(target_os = "macos"))]
-    focus_palette(app, &palette);
+    {
+        // Safety net: shown anyway if the page never reports in.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if let Some(p) = app.get_webview_window(PALETTE) {
+                if !p.is_visible().unwrap_or(true) {
+                    eprintln!("[palette] page did not report ready; showing it anyway");
+                    focus_palette(&app, &p);
+                }
+            }
+        });
+    }
     Ok(palette)
+}
+
+/// The palette page is ready to be seen. Windows: show and focus it now (it was built hidden).
+/// macOS: the NSPanel is already shown by `open_palette` (showing it from here could race the
+/// panel conversion, see above).
+pub fn palette_ready(app: &AppHandle) {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(palette) = app.get_webview_window(PALETTE) {
+        focus_palette(app, &palette);
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app;
 }
 
 pub fn toggle_palette(app: &AppHandle) -> tauri::Result<()> {

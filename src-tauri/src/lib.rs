@@ -208,6 +208,40 @@ fn spotify_disconnect(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- palette player strip
+
+/// What is playing, for the palette's player strip (polled only while it is open). Errors (no
+/// player, Automation permission denied on macOS) just hide the strip.
+#[tauri::command]
+async fn media_now() -> Option<system::PlayerCard> {
+    tauri::async_runtime::spawn_blocking(|| system::player_card().ok().flatten()).await.ok().flatten()
+}
+
+/// The strip's buttons: previous / toggle / next. Returns the player afterwards.
+#[tauri::command]
+async fn media_control(action: String) -> Result<Option<system::PlayerCard>, String> {
+    let act = match action.as_str() {
+        "previous" => system::Media::Previous,
+        "toggle" => system::Media::Toggle,
+        "next" => system::Media::Next,
+        _ => return Err(format!("Unknown player action {action:?}.")),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        system::media(act)?;
+        // Give the player a moment to switch (title, cover, play state).
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        Ok(system::player_card().ok().flatten())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The palette page has drawn itself: show it now, so its entrance is seen (Windows).
+#[tauri::command]
+async fn palette_ready(app: AppHandle) {
+    window::palette_ready(&app);
+}
+
 /// The language of her subtitles right now ("en" / "id"), for the widget's ready-made lines.
 #[tauri::command]
 fn subtitle_language(app: AppHandle) -> &'static str {
@@ -601,6 +635,9 @@ pub fn run() {
             toggle_palette,
             close_palette,
             palette_fit,
+            palette_ready,
+            media_now,
+            media_control,
             open_detail,
             close_detail,
             usage::usage_mark,
