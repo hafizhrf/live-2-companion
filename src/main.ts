@@ -453,11 +453,16 @@ async function boot(): Promise<void> {
   // Voice input: her status text while she listens to / transcribes the user (listen.rs).
   const EAR: Record<string, string> = {
     listening: "Listening…",
+    dictating: "Dictating…",
     transcribing: "Transcribing…",
     downloading: "Getting my ears ready…",
   };
   await listen<{ state: string; percent?: number }>("listen:state", ({ payload }) => {
     bubble.ear(EAR[payload.state] ?? null, payload.percent !== undefined ? `${payload.percent}%` : null);
+  });
+  // Dictation: the words she just typed into the user's window, to check before pressing Enter.
+  await listen<{ text: string }>("listen:typed", ({ payload }) => {
+    voice.speak({ en: `\u201c${payload.text}\u201d`, jp: null });
   });
   // Ready-made idle chatter (idle.chatterSource = ready): about the app in front, or care.
   await listen<{ kind: string }>("easter:chatter", ({ payload }) => {

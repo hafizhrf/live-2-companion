@@ -9,7 +9,7 @@ import { claudeRow, type ClaudeStatus } from "./welcome";
 /** The parts of config.json the settings touch (camelCase, as stored). */
 interface Config {
   window: { height: number };
-  hotkeys: { gamingMode: string; chat: string; look: string; snip: string; translate: string; pushToTalk: string };
+  hotkeys: { gamingMode: string; chat: string; look: string; snip: string; translate: string; pushToTalk: string; dictate: string };
   gaming: { autoDetect: boolean; anyFullscreen: boolean; gameExes: string[]; ignoreExes: string[] };
   render: { maxFps: number; props: Record<string, boolean> };
   brain: {
@@ -484,6 +484,13 @@ const SECTIONS: Section[] = [
         desc: "Hold, speak, let go: she hears it like a typed message.",
         get: (c) => c.hotkeys.pushToTalk,
         set: (v) => ({ hotkeys: { pushToTalk: v } }),
+      },
+      {
+        kind: "shortcut",
+        label: "Type by voice (hold)",
+        desc: "Hold, speak, let go: she types it where your cursor is, without pressing Enter. On macOS she needs Accessibility permission the first time.",
+        get: (c) => c.hotkeys.dictate,
+        set: (v) => ({ hotkeys: { dictate: v } }),
       },
       {
         kind: "shortcut",

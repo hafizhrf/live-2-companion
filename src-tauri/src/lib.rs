@@ -19,6 +19,7 @@ mod system;
 mod translate;
 mod tray;
 mod tts;
+mod typing;
 mod usage;
 mod voice_setup;
 mod window;
@@ -362,9 +363,10 @@ enum Hotkey {
     Snip,
     Translate,
     PushToTalk,
+    Dictate,
 }
 
-fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 6] {
+fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 7] {
     [
         (Hotkey::GamingMode, cfg.hotkeys.gaming_mode.as_str()),
         (Hotkey::Chat, cfg.hotkeys.chat.as_str()),
@@ -372,6 +374,7 @@ fn hotkeys(cfg: &Config) -> [(Hotkey, &str); 6] {
         (Hotkey::Snip, cfg.hotkeys.snip.as_str()),
         (Hotkey::Translate, cfg.hotkeys.translate.as_str()),
         (Hotkey::PushToTalk, cfg.hotkeys.push_to_talk.as_str()),
+        (Hotkey::Dictate, cfg.hotkeys.dictate.as_str()),
     ]
 }
 
@@ -435,7 +438,7 @@ fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
                 let _ = app.emit("brain:notice", json!({ "text": e }));
             }
         }
-        Hotkey::GamingMode | Hotkey::PushToTalk => {}
+        Hotkey::GamingMode | Hotkey::PushToTalk | Hotkey::Dictate => {}
     });
 }
 
@@ -463,12 +466,15 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    // Push-to-talk listens while held: it needs the release too.
-                    let talk = app.state::<ConfigState>().snapshot().hotkeys.push_to_talk;
-                    if talk.parse::<Shortcut>().ok().as_ref() == Some(shortcut) {
+                    // Push-to-talk and dictation listen while held: they need the release too.
+                    let keys = app.state::<ConfigState>().snapshot().hotkeys;
+                    let held = [(keys.push_to_talk, listen::Kind::Talk), (keys.dictate, listen::Kind::Dictate)]
+                        .into_iter()
+                        .find(|(accel, _)| accel.parse::<Shortcut>().ok().as_ref() == Some(shortcut));
+                    if let Some((_, kind)) = held {
                         match event.state() {
-                            ShortcutState::Pressed => app.state::<listen::Listen>().press(app),
-                            ShortcutState::Released => app.state::<listen::Listen>().release(app),
+                            ShortcutState::Pressed => app.state::<listen::Listen>().press(app, kind),
+                            ShortcutState::Released => app.state::<listen::Listen>().release(app, kind),
                         }
                         return;
                     }

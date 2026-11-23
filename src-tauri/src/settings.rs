@@ -216,6 +216,9 @@ fn validate(c: &mut Config) -> Result<(), String> {
         ("Ask", &c.hotkeys.chat),
         ("Look", &c.hotkeys.look),
         ("Snip", &c.hotkeys.snip),
+        ("Translate", &c.hotkeys.translate),
+        ("Talk", &c.hotkeys.push_to_talk),
+        ("Dictate", &c.hotkeys.dictate),
     ];
     for (name, accel) in keys {
         accel.parse::<Shortcut>().map_err(|e| format!("{name} shortcut \"{accel}\" is not valid: {e}"))?;

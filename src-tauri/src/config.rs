@@ -46,6 +46,8 @@ pub struct HotkeyCfg {
     pub translate: String,
     /// Hold to talk to her (voice input).
     pub push_to_talk: String,
+    /// Hold to dictate: what you say is typed into the window you are in (no Enter).
+    pub dictate: String,
 }
 
 impl Default for HotkeyCfg {
@@ -57,6 +59,7 @@ impl Default for HotkeyCfg {
             snip: "CmdOrCtrl+Shift+S".into(),
             translate: "CmdOrCtrl+Shift+Y".into(),
             push_to_talk: "CmdOrCtrl+Shift+H".into(),
+            dictate: "CmdOrCtrl+Shift+D".into(),
         }
     }
 }

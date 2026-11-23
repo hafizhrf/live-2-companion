@@ -1,5 +1,6 @@
 //! Voice input: hold the push-to-talk hotkey, speak, let go — the speech is transcribed locally
-//! and goes to her like a typed question (fast-path commands included).
+//! and goes to her like a typed question (fast-path commands included). The dictation hotkey
+//! records the same way, but the words are typed into the window the user is in (typing.rs).
 //!
 //! - Mic: `cpal` (CoreAudio / WASAPI), default input device, mixed to mono while recording.
 //! - Speech-to-text: whisper.cpp's `whisper-server`, run as a local sidecar on 127.0.0.1 (like
@@ -34,7 +35,19 @@ const RELEASE: &str = "https://github.com/ggml-org/whisper.cpp/releases/download
 const ENGINE_MB_CUDA: u64 = 436;
 const ENGINE_MB_CPU: u64 = 4;
 
+/// What a recording is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Push-to-talk: a message to her.
+    Talk,
+    /// Dictation: typed into the window that was in front when the key was pressed.
+    Dictate,
+}
+
 struct Recording {
+    kind: Kind,
+    /// Dictation: the window to type into.
+    target: Option<crate::typing::Target>,
     stop: mpsc::Sender<()>,
     done: mpsc::Receiver<Result<(Vec<f32>, u32), String>>,
 }
@@ -124,8 +137,8 @@ fn notice(app: &AppHandle, text: String) {
 }
 
 impl Listen {
-    /// Push-to-talk pressed: start recording.
-    pub fn press(&self, app: &AppHandle) {
+    /// Push-to-talk / dictation pressed: start recording.
+    pub fn press(&self, app: &AppHandle, kind: Kind) {
         let cfg = app.state::<ConfigState>().snapshot().listen;
         if !cfg.enabled {
             return;
@@ -144,13 +157,21 @@ impl Listen {
         if rec.is_some() {
             return;
         }
+        // Dictation: tell them now (before they speak) if the window in front can't be typed into.
+        let target = match kind {
+            Kind::Talk => None,
+            Kind::Dictate => match crate::typing::check_target() {
+                Ok(target) => target,
+                Err(e) => return notice(app, e),
+            },
+        };
         let (stop_tx, stop_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = done_tx.send(record(stop_rx));
         });
-        *rec = Some(Recording { stop: stop_tx, done: done_rx });
-        state(app, "listening");
+        *rec = Some(Recording { kind, target, stop: stop_tx, done: done_rx });
+        state(app, if kind == Kind::Dictate { "dictating" } else { "listening" });
         // Warm the engine meanwhile: by the time they let go it is ready.
         let app2 = app.clone();
         std::thread::spawn(move || {
@@ -164,9 +185,16 @@ impl Listen {
         });
     }
 
-    /// Push-to-talk released: stop, transcribe, send to her.
-    pub fn release(&self, app: &AppHandle) {
-        let Some(rec) = self.recording.lock().unwrap().take() else { return };
+    /// Push-to-talk released: stop, transcribe, send to her (dictation: type it).
+    pub fn release(&self, app: &AppHandle, kind: Kind) {
+        let rec = {
+            let mut slot = self.recording.lock().unwrap();
+            if slot.as_ref().is_none_or(|r| r.kind != kind) {
+                return; // the other hotkey's recording
+            }
+            slot.take()
+        };
+        let Some(rec) = rec else { return };
         let _ = rec.stop.send(());
         let app = app.clone();
         std::thread::spawn(move || {
@@ -181,6 +209,7 @@ impl Listen {
             });
             state(&app, "idle");
             match text {
+                Ok(text) if !text.is_empty() && rec.kind == Kind::Dictate => dictated(&app, rec.target, &text),
                 Ok(text) if !text.is_empty() => {
                     eprintln!("[listen] heard: {text}");
                     if let Err(e) = app.state::<crate::brain::Brain>().send(&app, text) {
@@ -361,6 +390,29 @@ impl Listen {
         let idle = self.last_used.lock().unwrap().is_some_and(|t| t.elapsed() > IDLE_STOP);
         if idle && self.recording.lock().unwrap().is_none() {
             self.stop_server();
+        }
+    }
+}
+
+/// Dictation finished: type the words where the user is, and show them in her bubble so they
+/// can check before pressing Enter. If they can't be typed, they go to the clipboard.
+fn dictated(app: &AppHandle, target: Option<crate::typing::Target>, text: &str) {
+    // Only the length: dictation goes into any app, its words stay out of the log.
+    eprintln!("[listen] dictated {} characters", text.chars().count());
+    match crate::typing::type_into(target, text) {
+        Ok(()) => {
+            let _ = app.emit("listen:typed", json!({ "text": text }));
+        }
+        Err(why) => {
+            eprintln!("[listen] could not type: {why}");
+            let paste = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
+            notice(
+                app,
+                match crate::typing::copy(text) {
+                    Ok(()) => format!("{why} It's on your clipboard: paste it with {paste}."),
+                    Err(_) => format!("{why} You said: \u{201c}{text}\u{201d}"),
+                },
+            );
         }
     }
 }

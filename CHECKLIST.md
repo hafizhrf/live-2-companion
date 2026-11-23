@@ -4,7 +4,7 @@
 macOS and Windows. Phase 2 (voice) done on the Legion. Phase 4 polish done. Phase 5 (real assistant) is planned,
 starting with the 5f quick wins (token diet), then 5a (system / Spotify control). Items marked 🔍 still need a hands-on check, and items marked 🪟
 still need verifying on the Legion.
-**Last updated:** 2026-11-20
+**Last updated:** 2026-11-23
 
 Legend:
 - `[x]` = done and verified
@@ -174,16 +174,17 @@ the webview only draws. Goal: use Claude as little as possible. Planned order:
 
 **5c — Voice input**
 - [x] Mic capture in Rust (`cpal`, default input, mono) in [listen.rs](src-tauri/src/listen.rs); push-to-talk = hold Cmd/Ctrl+Shift+H (press starts, release sends; max 60 s). Silence trimmed (energy gate), resampled to 16 kHz
-- [~] Local speech-to-text: whisper.cpp `whisper-server` as a local sidecar (no compiling in the app): Windows downloads the official build on first use (CUDA when `nvidia-smi` works), macOS uses Homebrew's `whisper-cpp`; model `ggml-<name>.bin` downloaded once (Windows: small, macOS: base); Settings → Voice input (on/off, model, language). Unit-tested (trim, resample, WAV, transcript cleanup), Windows compile-checked. **Not yet run end to end**: Homebrew was still building whisper.cpp from source on this Intel Mac
+- [~] Local speech-to-text: whisper.cpp `whisper-server` as a local sidecar (no compiling in the app): Windows downloads the official build on first use (CUDA when `nvidia-smi` works), macOS uses Homebrew's `whisper-cpp`; model `ggml-<name>.bin` downloaded once (Windows: small, macOS: base); Settings → Voice input (on/off, model, language). Unit-tested (trim, resample, WAV, transcript cleanup), Windows compile-checked. macOS engine verified 2026-11-23 with the app's exact arguments and request (`-l auto`, `verbose_json`, temperature 0): an English and an Indonesian test sentence (macOS `say`, 16 kHz) came back word for word with the right language, ~1.7 s each on the Intel CPU (base model), engine up in ~3 s. Homebrew can't be used on an Intel Mac (no bottles: it compiles LLVM for hours), so `whisper-server` v1.8.4 was built with cmake (static, Metal off, ~2 min) into `<app data>/whisper/engine/` (see README). Still not run from the hotkey with a real microphone on macOS
 - [x] Spoken text goes to the brain like a typed question (fast-path commands included); "Listening…" / "Transcribing…" / "Getting my ears ready…" in her status text
 - [x] Whisper engine stopped on Gaming Mode and after 5 idle minutes (VRAM budget: Whisper small ~0.9 GB + GPT-SoVITS ~2.2 GB on 8 GB)
 - [x] macOS: microphone permission (`NSMicrophoneUsageDescription` in src-tauri/Info.plist)
 - [x] Spoken questions follow the same routing as typed ones: simple commands never reach an LLM (5g will add the backend choice)
 
 **5d — Dictation & helping coding agents**
-- [ ] Dictation mode: speech → text typed into the focused window (`SendInput` Unicode; macOS CGEvent + Accessibility permission), preview in the bubble before Enter
+- [ ] 🔍 Dictation mode ([typing.rs](src-tauri/src/typing.rs)): hold Cmd/Ctrl+Shift+D (Settings → Shortcuts → "Type by voice"), speak, let go: the same recording + Whisper as push-to-talk, then the words are typed where the cursor is (Windows `SendInput` with `KEYEVENTF_UNICODE`, layout-independent; macOS one CGEvent per character with `CGEventKeyboardSetUnicodeString`, modifier flags cleared). Enter is never pressed: line breaks become spaces, and her bubble shows “what was typed” so the user checks it before sending. "Dictating…" in her status text; it does not count as attention to her (she stays asleep). The dictated words are not logged (only their length). Compiled on macOS + a Windows cross `cargo check`; not run yet
+- [ ] 🪟 Dictation on the Legion: Notepad, a browser text box, Windows Terminal, an Indonesian sentence, an admin window
 - [ ] Claude Code integration via hooks (`Notification` when it needs permission/input): Huohuo says what it is asking; the user answers by voice; she types the answer into that terminal
-- [ ] Never steal focus from the target window while listening/typing; elevated (admin) windows can't receive input (UIPI): tell the user
+- [ ] 🔍 Never steal focus from the target window while listening/typing (built with dictation): the window in front at the key press is remembered (Windows: its HWND; macOS: the frontmost app); if another one is in front when the words are ready, nothing is typed. Typing waits until Ctrl/Shift/Alt/Win/Cmd are let go (max 3 s), so letters never turn into shortcuts. Elevated (admin) windows (UIPI drops our input silently): detected at the key press from the process token (a token we can't read counts as elevated) and she says so before the user speaks. macOS: Accessibility checked at the key press (the system prompt adds the app to the list). Whenever typing is not possible the words go to the clipboard and she says "paste it with Ctrl+V"
 
 **5f — Memory & token diet**
 
